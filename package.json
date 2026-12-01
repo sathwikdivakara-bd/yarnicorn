@@ -1,0 +1,14 @@
+{
+  "name": "yarnicorn",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "YARNICORN handmade crochet shop",
+  "scripts": {
+    "dev": "netlify dev",
+    "check": "node --check netlify/functions/api.mjs && node --check public/app.js && node --check public/admin.js"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^8.1.0"
+  }
+}
