@@ -23,7 +23,7 @@ const S = {
   settings: { whatsapp: "919108186610", instagram: "", email: "", upiId: "7975370066@ybl", deliveryCharge: 60, freeThreshold: 999, razorpayEnabled: false },
   sel: {}, cart: ls.get("yc_cart", []),
   view: "cart", form: ls.get("yc_form", {}), order: null, rz: null, msg: "", busy: false, formErr: "",
-  search: "", sort: "newest", quickId: null,
+  search: "", sort: "newest", quickId: null, locations: [], locationMessage: "", pinLookup: 0,
 };
 const pById = (id) => S.products.find((p) => p.id === id);
 const inCart = (id) => S.cart.filter((l) => l.id === id).reduce((t, l) => t + l.qty, 0);
@@ -126,6 +126,7 @@ function card(p) {
       <button class="card-title quick-trigger" data-act="quick">${esc(p.name)}</button>
       <div class="row" style="justify-content:space-between"><span class="price">${inr(p.price)}</span>${stockLabel(p)}</div>
       <p class="desc">${esc(p.description)}</p>
+      <p class="delivery-note">Made in 3–7 days · Delivery in 4–8 days after dispatch</p>
       <select data-act="color" aria-label="Colour for ${esc(p.name)}" ${out ? "disabled" : ""}>${p.colors.map((c) => `<option${c === sel.color ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>
       <div class="row">
         <div class="qty"><button data-act="minus" aria-label="Decrease" ${out || maxed ? "disabled" : ""}>−</button><span>${out || maxed ? 0 : sel.qty}</span><button data-act="plus" aria-label="Increase" ${out || maxed ? "disabled" : ""}>+</button></div>
@@ -150,7 +151,16 @@ function renderGrid() {
   if (S.sort === "newest") list.sort((a,b) => (b.createdAt||b.updatedAt||0)-(a.createdAt||a.updatedAt||0));
   g.innerHTML = list.length ? list.map(card).join("") : `<p class="muted">No pieces match this view. Try another category or search. 🧶</p>`;
 }
-function renderCount() { $("#cartCount").textContent = S.cart.reduce((t, l) => t + l.qty, 0); }
+function renderCount() {
+  const count = S.cart.reduce((t, l) => t + l.qty, 0);
+  $("#cartCount").textContent = count;
+  const bar = $("#mobileCartBar");
+  bar.hidden = count === 0;
+  if (count) {
+    $("#mobileCartLabel").textContent = `${count} item${count === 1 ? "" : "s"} · View cart`;
+    $("#mobileCartTotal").textContent = inr(totals().total);
+  }
+}
 
 function addToCart(p, sel) {
   const avail = p.stock - inCart(p.id);
@@ -206,12 +216,42 @@ $("#menuBtn").addEventListener("click", () => { const open = $("#nav").classList
 function openQuickView(p) {
   S.quickId = p.id;
   const images = p.images?.length ? p.images : (p.image ? [p.image] : []);
-  $("#quickBody").innerHTML = `<div class="quick-gallery">${images.length ? images.map((src,i)=>`<img src="${esc(src)}" alt="${esc(p.name)} view ${i+1}" ${i ? 'loading="lazy"' : ""}>`).join("") : `<div class="quick-emoji">${esc(p.emoji)}</div>`}</div><div class="quick-info"><p class="muted">${esc(p.category)}</p><h2 id="quickTitle">${esc(p.name)}</h2><div class="row"><strong class="price">${inr(p.price)}</strong>${stockLabel(p)}</div><p>${esc(p.description)}</p><button class="btn primary" data-qadd="${esc(p.id)}" ${p.stock<=0?'disabled':''}>${p.stock<=0?'Out of stock':'Add to cart'}</button></div>`;
+  const sel = S.sel[p.id] || (S.sel[p.id] = { color: p.colors[0], qty: 1 });
+  if (!p.colors.includes(sel.color)) sel.color = p.colors[0];
+  const wa = `https://wa.me/${S.settings.whatsapp}?text=${encodeURIComponent(`Hi YARNICORN, I’m interested in ${p.name} in ${sel.color}. Could I ask about a custom order?`)}`;
+  $("#quickBody").innerHTML = `<div class="quick-gallery" id="quickGallery">${renderQuickGallery(p, images, 0)}</div><div class="quick-info"><p class="muted">${esc(p.category)}</p><h2 id="quickTitle">${esc(p.name)}</h2><div class="row"><strong class="price">${inr(p.price)}</strong>${stockLabel(p)}</div><p>${esc(p.description)}</p><div class="detail-list">${p.materials ? `<div><strong>Materials:</strong> ${esc(p.materials)}</div>` : ""}${p.dimensions ? `<div><strong>Size:</strong> ${esc(p.dimensions)}</div>` : ""}<div><strong>Made to order:</strong> 3–7 days</div><div><strong>Delivery:</strong> 4–8 days after dispatch</div></div><label for="quickColor">Colour</label><select id="quickColor" data-qcolor ${p.stock<=0?'disabled':''}>${p.colors.map((c) => `<option${c === sel.color ? " selected" : ""}>${esc(c)}</option>`).join("")}</select><div class="stack" style="margin-top:.8rem"><button class="btn primary" data-qadd="${esc(p.id)}" ${p.stock<=0?'disabled':''}>${p.stock<=0?'Out of stock':'Add to cart'}</button><a class="btn ghost" href="${esc(wa)}" data-qcustom target="_blank" rel="noopener">Ask about a custom order</a></div></div>`;
   $("#quickView").showModal();
+}
+function renderQuickGallery(p, images, active) {
+  if (!images.length) return `<div class="quick-emoji">${esc(p.emoji)}</div>`;
+  return `<img class="quick-main-image" id="quickMainImage" src="${esc(images[active])}" alt="${esc(p.name)} photo ${active + 1}"><div class="quick-thumbs" aria-label="Product photos">${images.map((src, i) => `<button type="button" class="quick-thumb${i === active ? " on" : ""}" data-gallery="${i}" aria-label="Show photo ${i + 1}" aria-pressed="${i === active}"><img src="${esc(src)}" alt="" loading="lazy"></button>`).join("")}</div>`;
 }
 $("#quickClose").addEventListener("click", () => $("#quickView").close());
 $("#quickView").addEventListener("click", (e) => { if (e.target === $("#quickView")) $("#quickView").close(); });
-$("#quickBody").addEventListener("click", (e) => { const b=e.target.closest("[data-qadd]"); if(!b)return; const p=pById(b.dataset.qadd); if(p){const sel=S.sel[p.id]||(S.sel[p.id]={color:p.colors[0],qty:1}); if(addToCart(p,sel)){toast("Added to cart 🧶");$("#quickView").close();} } });
+$("#quickBody").addEventListener("click", (e) => {
+  const thumb = e.target.closest("[data-gallery]");
+  if (thumb) {
+    const p = pById(S.quickId); if (!p) return;
+    const images = p.images?.length ? p.images : (p.image ? [p.image] : []);
+    $("#quickGallery").innerHTML = renderQuickGallery(p, images, Number(thumb.dataset.gallery));
+    return;
+  }
+  const custom = e.target.closest("[data-qcustom]");
+  if (custom) {
+    const p = pById(S.quickId), sel = p && S.sel[p.id];
+    if (p && sel) custom.href = `https://wa.me/${S.settings.whatsapp}?text=${encodeURIComponent(`Hi YARNICORN, I’m interested in ${p.name} in ${sel.color}. Could I ask about a custom order?`)}`;
+    return;
+  }
+  const b = e.target.closest("[data-qadd]"); if (!b) return;
+  const p = pById(b.dataset.qadd);
+  if (p) { const sel = S.sel[p.id] || (S.sel[p.id] = { color: p.colors[0], qty: 1 }); if (addToCart(p, sel)) { toast("Added to cart 🧶"); $("#quickView").close(); } }
+});
+$("#quickBody").addEventListener("change", (e) => {
+  if (e.target.matches("[data-qcolor]")) {
+    const p = pById(S.quickId);
+    if (p && S.sel[p.id]) S.sel[p.id].color = e.target.value;
+  }
+});
 
 /* ---------- drawer ---------- */
 const isOpen = () => $("#drawer").classList.contains("on");
@@ -229,6 +269,7 @@ function closeDrawer() {
   if (S.view === "done" && (!S.order || S.order.paymentStatus === "Paid")) S.view = "cart";
 }
 $("#cartBtn").addEventListener("click", () => openDrawer(!S.cart.length && S.view === "done" ? "done" : "cart"));
+$("#mobileCartBtn").addEventListener("click", () => openDrawer("cart"));
 $("#closeDrawer").addEventListener("click", closeDrawer);
 $("#overlay").addEventListener("click", closeDrawer);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && isOpen()) closeDrawer(); });
@@ -263,13 +304,19 @@ function renderDrawer() {
       ${fld("name", "Full name", `<input id="f_name" name="name" autocomplete="name" maxlength="80" value="${v("name")}">`)}
       ${fld("phone", "Phone (10 digits)", `<input id="f_phone" name="phone" inputmode="numeric" autocomplete="tel" maxlength="14" value="${v("phone")}">`)}
       ${fld("email", "Email", `<input id="f_email" name="email" type="email" autocomplete="email" maxlength="120" value="${v("email")}">`)}
-      ${fld("address", "Full address", `<textarea id="f_address" name="address" rows="3" maxlength="300" autocomplete="street-address">${v("address")}</textarea>`)}
       ${fld("pin", "PIN code", `<input id="f_pin" name="pin" inputmode="numeric" maxlength="6" autocomplete="postal-code" value="${v("pin")}">`)}
+      <p class="hint pin-status" id="pinStatus" aria-live="polite">${esc(S.locationMessage || "Enter your PIN code to find nearby post offices.")}</p>
+      ${fld("locality", "Post office / area", `<select id="f_locality" name="locality" ${S.locations.length ? "" : "disabled"}><option value="">${S.locations.length ? "Choose your post office or area" : "Enter a valid PIN code first"}</option>${S.locations.map((loc, i) => `<option value="${i}"${loc.name === f.locality && loc.district === f.district && loc.state === f.state ? " selected" : ""}>${esc(loc.name)} — ${esc(loc.district)}, ${esc(loc.state)}</option>`).join("")}</select>`)}
+      ${fld("district", "District", `<input id="f_district" name="district" value="${v("district")}" readonly>`)}
+      ${fld("state", "State", `<input id="f_state" name="state" value="${v("state")}" readonly>`)}
+      ${fld("address", "House, street and landmark", `<textarea id="f_address" name="address" rows="3" maxlength="300" autocomplete="street-address">${v("address")}</textarea>`)}
       ${fld("notes", "Notes (optional)", `<textarea id="f_notes" name="notes" rows="2" maxlength="300">${v("notes")}</textarea>`)}
       ${sumBox(t)}
       <div class="msg" id="formErr" ${S.formErr ? "" : "hidden"}>${esc(S.formErr)}</div>
       <div class="stack"><button class="btn primary" type="submit" id="placeBtn">Place order &amp; pay</button>
       <button class="btn ghost" type="button" data-d="cart">Back to cart</button></div></form>`;
+    renderPincodeLocations();
+    if (/^\d{6}$/.test(String(f.pin || "")) && !S.locations.length && !S.locationMessage) queuePincodeLookup(f.pin, true);
   } else {
     renderDone(body, title);
   }
@@ -277,6 +324,7 @@ function renderDrawer() {
 function renderDone(body, title) {
   const o = S.order; if (!o) { S.view = "cart"; renderDrawer(); return; }
   title.textContent = "Order confirmed";
+  const destination = [o.customer.address, o.customer.locality, o.customer.district, o.customer.state].filter(Boolean).join(", ");
   const st = S.settings, paid = o.paymentStatus === "Paid";
   const upi = `upi://pay?pa=${encodeURIComponent(st.upiId)}&pn=${encodeURIComponent("YARNICORN")}&am=${o.total}&cu=INR&tn=${encodeURIComponent("Order " + o.orderNo)}`;
   const wa = `https://wa.me/${st.whatsapp}?text=${encodeURIComponent(`Hi YARNICORN! I placed order ${o.orderNo} for ${inr(o.total)}${paid ? " (paid online)" : " and have paid via UPI"}. Name: ${o.customer.name}, Phone: ${o.customer.phone}. Please confirm.`)}`;
@@ -292,7 +340,7 @@ function renderDone(body, title) {
     ${S.msg ? `<div class="msg">${esc(S.msg)}</div>` : ""}
     <div class="box">${o.items.map((i) => `<div class="row" style="justify-content:space-between"><span>${esc(i.emoji)} ${esc(i.name)} (${esc(i.color)}) × ${i.qty}</span><span>${inr(i.price * i.qty)}</span></div>`).join("")}
       <div class="sum"><div><span>Delivery</span><span>${o.delivery ? inr(o.delivery) : "Free"}</span></div><div class="total"><span>Total</span><span>${inr(o.total)}</span></div></div></div>
-    <div class="box"><strong>Delivering to</strong><br>${esc(o.customer.name)}, ${esc(o.customer.phone)}<br>${esc(o.customer.address)} - ${esc(o.customer.pin)}</div>
+    <div class="box"><strong>Delivering to</strong><br>${esc(o.customer.name)}, ${esc(o.customer.phone)}<br>${esc(destination)} - ${esc(o.customer.pin)}</div>
     <p>Payment status: <span class="pill ${esc(o.paymentStatus)}">${esc(o.paymentStatus)}</span></p>
     ${pay}
     <button class="btn ghost" style="width:100%;margin-top:.8rem" data-d="close">Continue shopping</button>`;
@@ -314,7 +362,22 @@ $("#drawerBody").addEventListener("click", (e) => {
   else if (a === "paynow") { S.msg = ""; startRazorpay(); }
 });
 $("#drawerBody").addEventListener("input", (e) => {
-  if (e.target.name && S.view === "checkout") { S.form[e.target.name] = e.target.value; ls.set("yc_form", S.form); }
+  if (e.target.name && S.view === "checkout") {
+    if (e.target.name === "pin") e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6);
+    S.form[e.target.name] = e.target.value;
+    ls.set("yc_form", S.form);
+    if (e.target.name === "pin") queuePincodeLookup(e.target.value);
+  }
+});
+$("#drawerBody").addEventListener("change", (e) => {
+  if (e.target.name !== "locality") return;
+  const location = S.locations[Number(e.target.value)];
+  S.form.locality = location?.name || "";
+  S.form.district = location?.district || "";
+  S.form.state = location?.state || "";
+  $("#f_district").value = S.form.district;
+  $("#f_state").value = S.form.state;
+  ls.set("yc_form", S.form);
 });
 $("#drawerBody").addEventListener("submit", (e) => { e.preventDefault(); if (e.target.id === "coForm") placeOrder(); });
 
@@ -328,7 +391,53 @@ function validate(f) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(f.email || "").trim())) e.email = "Enter a valid email";
   if (String(f.address || "").trim().length < 10) e.address = "Enter your full address";
   if (!/^[1-9]\d{5}$/.test(String(f.pin || "").trim())) e.pin = "Enter a valid 6-digit PIN";
+  if (S.locations.length > 1 && !f.locality) e.locality = "Choose your post office or area";
   return e;
+}
+function renderPincodeLocations() {
+  const select = $("#f_locality"); if (!select) return;
+  const index = S.locations.findIndex((loc) => loc.name === S.form.locality && loc.district === S.form.district && loc.state === S.form.state);
+  select.innerHTML = `<option value="">${S.locations.length ? "Choose your post office or area" : "Enter a valid PIN code first"}</option>${S.locations.map((loc, i) => `<option value="${i}">${esc(loc.name)} — ${esc(loc.district)}, ${esc(loc.state)}</option>`).join("")}`;
+  select.disabled = !S.locations.length;
+  select.value = index >= 0 ? String(index) : "";
+  const location = index >= 0 ? S.locations[index] : null;
+  $("#f_district").value = location?.district || S.form.district || "";
+  $("#f_state").value = location?.state || S.form.state || "";
+  $("#pinStatus").textContent = S.locationMessage || "Enter your PIN code to find nearby post offices.";
+}
+function queuePincodeLookup(value, preserveSelection = false) {
+  const pin = String(value || "").replace(/\D/g, "");
+  const requestId = ++S.pinLookup;
+  clearTimeout(queuePincodeLookup.timer);
+  S.locations = [];
+  if (!preserveSelection) {
+    S.form.locality = ""; S.form.district = ""; S.form.state = "";
+  }
+  S.locationMessage = pin.length === 6 ? "Looking up post offices…" : "";
+  renderPincodeLocations();
+  ls.set("yc_form", S.form);
+  if (pin.length !== 6) return;
+  queuePincodeLookup.timer = setTimeout(async () => {
+    try {
+      const { locations } = await api("/pincode?code=" + encodeURIComponent(pin));
+      if (requestId !== S.pinLookup) return;
+      S.locations = locations;
+      if (locations.length === 1) {
+        S.form.locality = locations[0].name;
+        S.form.district = locations[0].district;
+        S.form.state = locations[0].state;
+        S.locationMessage = "Location filled from your PIN code.";
+      } else {
+        S.locationMessage = locations.length ? `${locations.length} post offices found. Choose the closest match.` : "No post offices found. Enter your location in the address manually.";
+      }
+      renderPincodeLocations();
+      ls.set("yc_form", S.form);
+    } catch (err) {
+      if (requestId !== S.pinLookup) return;
+      S.locationMessage = err.message || "Location lookup unavailable. Enter your location in the address manually.";
+      renderPincodeLocations();
+    }
+  }, 350);
 }
 async function placeOrder() {
   if (S.busy) return;

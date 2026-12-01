@@ -79,9 +79,11 @@
           <div><label for="p_tag">Tag (optional)</label><input id="p_tag" maxlength="24" placeholder="New, Bestseller"></div>
           <div><label><input id="p_featured" type="checkbox" style="width:auto"> Featured collection</label></div>
           <div><label for="p_emoji">Emoji</label><input id="p_emoji" maxlength="8" placeholder="🌸"></div>
-          <div><label for="p_photo">Photo (resized to 700px)</label><input id="p_photo" type="file" accept="image/*">
-            <img id="p_preview" class="preview" alt="" hidden>
-            <label id="p_rmWrap" hidden style="font-weight:600"><input type="checkbox" id="p_rm" style="width:auto"> Remove current photo</label></div>
+          <div><label for="p_photo">Photos (up to 3, resized to 700px)</label><input id="p_photo" type="file" accept="image/*" multiple>
+            <div id="p_previews" class="photo-previews" aria-live="polite"></div>
+            <label id="p_rmWrap" hidden style="font-weight:600"><input type="checkbox" id="p_rm" style="width:auto"> Remove current photos</label></div>
+          <div><label for="p_materials">Materials (optional)</label><input id="p_materials" maxlength="160" placeholder="Cotton yarn, polyester filling"></div>
+          <div><label for="p_dimensions">Size / dimensions (optional)</label><input id="p_dimensions" maxlength="100" placeholder="Approx. 18 cm tall"></div>
           <div class="full"><label for="p_desc">Description</label><textarea id="p_desc" rows="3" maxlength="600"></textarea></div>
         </div>
         <p id="pMsg" role="status"></p>

@@ -93,6 +93,7 @@ async function getProducts(s) {
 const pubProduct = (p) => ({
   id: p.id, name: p.name, price: p.price, stock: p.stock, category: p.category,
   colors: p.colors, tag: p.tag, emoji: p.emoji, description: p.description,
+  materials: p.materials || "", dimensions: p.dimensions || "",
   featured: !!p.featured, createdAt: p.createdAt || p.updatedAt || 0, updatedAt: p.updatedAt || 0,
   image: p.imageVer ? `/api/image?id=${encodeURIComponent(p.id)}&n=0&v=${p.imageVer}` : "",
   images: Array.from({ length: p.imageCount || (p.imageVer ? 1 : 0) }, (_, n) => `/api/image?id=${encodeURIComponent(p.id)}&n=${n}&v=${p.imageVer || 0}`),
@@ -169,6 +170,7 @@ async function placeOrder(req, s) {
     email: clean(c.email, 120).toLowerCase(),
     address: clean(c.address, 300),
     pin: String(c.pin || "").replace(/\D/g, ""),
+    locality: clean(c.locality, 100), district: clean(c.district, 100), state: clean(c.state, 100),
     notes: clean(c.notes, 300),
   };
   if (customer.name.length < 2) bad(400, "Please enter your name");
@@ -267,6 +269,35 @@ async function track(req, url, s) {
   return J({ order: pubOrder(order) });
 }
 
+async function lookupPincode(req, url, s) {
+  await rateLimit(s, req, "pincode", 60, 15 * 60 * 1000);
+  const pin = url.searchParams.get("code") || "";
+  if (!/^\d{6}$/.test(pin)) bad(400, "Enter a valid 6-digit PIN code");
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  let response;
+  try {
+    response = await fetch(`https://api.postalpincode.in/pincode/${pin}`, { signal: controller.signal });
+  } catch {
+    bad(502, "Postal lookup is temporarily unavailable. Enter your location in the address manually.");
+  } finally {
+    clearTimeout(timeout);
+  }
+  if (!response.ok) bad(502, "Postal lookup is temporarily unavailable. Enter your location in the address manually.");
+
+  let result;
+  try { result = await response.json(); } catch { bad(502, "Postal lookup returned an invalid response."); }
+  const offices = Array.isArray(result) && result[0]?.Status === "Success" && Array.isArray(result[0].PostOffice)
+    ? result[0].PostOffice : [];
+  const locations = offices.map((office) => ({
+    name: clean(office.Name, 100),
+    district: clean(office.District, 100),
+    state: clean(office.State, 100),
+  })).filter((office) => office.name && office.district && office.state);
+  return J({ locations });
+}
+
 async function image(url, s) {
   const id = url.searchParams.get("id") || "";
   const n = int(url.searchParams.get("n"), 0, 2, 0);
@@ -333,7 +364,7 @@ async function adminOrderUpdate(req, s) {
 }
 
 async function adminProductSave(req, s) {
-  const b = await readBody(req, 700000);
+  const b = await readBody(req, 1400000);
   const products = await getProducts(s);
   const existing = b.id ? products.find((p) => p.id === b.id) : null;
   if (b.id && !existing) bad(404, "Product not found");
@@ -349,15 +380,19 @@ async function adminProductSave(req, s) {
   Object.assign(p, {
     name, price, stock: int(b.stock, 0, 9999, 0), category: b.category, colors,
     tag: clean(b.tag, 24), emoji: clean(b.emoji, 8) || "🧶", description: clean(b.description, 600),
+    materials: clean(b.materials, 160), dimensions: clean(b.dimensions, 100),
     featured: b.featured === true, updatedAt: Date.now(),
   });
   if (Array.isArray(b.images)) {
     if (b.images.length > 3) bad(400, "A maximum of 3 photos is allowed");
-    for (const key of await s.list({ prefix: `img:${p.id}:` }).then((r) => r.blobs.map((x) => x.key))) await s.delete(key);
-    for (let n = 0; n < b.images.length; n++) {
-      const image = b.images[n];
+    for (const image of b.images) {
       if (typeof image !== "string" || image.length > 450000 || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(image)) bad(400, "An image is invalid or too large");
-      await s.set(`img:${p.id}:${n}`, image);
+    }
+    const storedImages = await s.list({ prefix: `img:${p.id}` }).then((r) => r.blobs.map((x) => x.key))
+      .then((keys) => keys.filter((key) => key === `img:${p.id}` || key.startsWith(`img:${p.id}:`)));
+    for (const key of storedImages) await s.delete(key);
+    for (let n = 0; n < b.images.length; n++) {
+      await s.set(`img:${p.id}:${n}`, b.images[n]);
     }
     p.imageCount = b.images.length;
     p.imageVer = b.images.length ? Date.now() : 0;
@@ -368,7 +403,9 @@ async function adminProductSave(req, s) {
     p.imageCount = 1;
     p.imageVer = Date.now();
   } else if (b.removeImage) {
-    for (const key of await s.list({ prefix: `img:${p.id}` }).then((r) => r.blobs.map((x) => x.key))) await s.delete(key);
+    const storedImages = await s.list({ prefix: `img:${p.id}` }).then((r) => r.blobs.map((x) => x.key))
+      .then((keys) => keys.filter((key) => key === `img:${p.id}` || key.startsWith(`img:${p.id}:`)));
+    for (const key of storedImages) await s.delete(key);
     p.imageCount = 0;
     p.imageVer = 0;
   }
@@ -383,7 +420,11 @@ async function adminProductDelete(url, s) {
   const next = products.filter((p) => p.id !== id);
   if (next.length === products.length) bad(404, "Product not found");
   await s.setJSON("products", next);
-  if (/^[\w-]+$/.test(id)) await s.delete(`img:${id}`);
+  if (/^[\w-]+$/.test(id)) {
+    const storedImages = await s.list({ prefix: `img:${id}` }).then((r) => r.blobs.map((x) => x.key))
+      .then((keys) => keys.filter((key) => key === `img:${id}` || key.startsWith(`img:${id}:`)));
+    for (const key of storedImages) await s.delete(key);
+  }
   return J({ deleted: true });
 }
 
@@ -424,6 +465,7 @@ export default async (req) => {
       const st = await getSettings(s);
       return J({ settings: { ...st, razorpayEnabled: rzpOn() } });
     }
+    if (path === "/pincode" && m === "GET") return await lookupPincode(req, url, s);
     if (path === "/image" && m === "GET") return await image(url, s);
     if (path === "/order" && m === "POST") return await placeOrder(req, s);
     if (path === "/verify" && m === "POST") return await verifyPayment(req, s);

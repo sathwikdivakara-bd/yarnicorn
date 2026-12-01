@@ -56,7 +56,7 @@ npx netlify deploy --prod
 ## First steps checklist
 1. Open `/admin.html` and log in.
 2. **Settings:** check WhatsApp (with 91), Instagram URL, email, UPI ID, delivery charge and free-delivery limit. Defaults are WhatsApp `919108186610` and UPI `7975370066@ybl`. Instagram and email are placeholders, so replace them.
-3. **Products:** add your real products with photos, then delete the 3 sample products.
+3. **Products:** add your real products with up to 3 photos, colours, materials and dimensions, then delete the 3 sample products.
 4. Place a ₹1 test order (make a ₹1 product, buy it, then delete it).
 5. Switch Razorpay from test keys to live keys once the test passes.
 
@@ -64,6 +64,7 @@ npx netlify deploy --prod
 - Prices, stock and delivery are always recalculated on the server. The browser never sets a price.
 - With Razorpay keys: order saved as Pending → Razorpay order created → customer pays → `/api/verify` checks the HMAC-SHA256 signature → order marked Paid and stock reduced (once).
 - Without keys: order stays Pending. Customer sees a UPI link and a WhatsApp confirmation button. You mark it Paid in Admin.
+- Checkout looks up Indian PIN codes for post-office/locality choices and fills district and state; customers can enter the location manually if lookup is unavailable.
 - Delivery is free when the subtotal is **equal to or above** the free-delivery limit.
 
 ### Razorpay webhook

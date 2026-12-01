@@ -9,7 +9,7 @@ const STAT = ["Placed", "Preparing", "Shipped", "Delivered", "Cancelled"];
 
 let token = "";
 try { token = sessionStorage.getItem("yc_admin") || ""; } catch { /* ignore */ }
-let timer = null, lastHash = "", lastCount = null, pending = null, photo = "", products = [], allOrders = [];
+let timer = null, lastHash = "", lastCount = null, pending = null, photos = [], products = [], allOrders = [];
 
 function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.classList.add("on");
@@ -73,10 +73,11 @@ function renderOrders(orders) {
   $("#ordersWrap").innerHTML = `<table><thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Phone</th><th>Email</th><th>Address</th><th>Items</th><th>Notes</th><th>Total</th><th>Payment</th><th>Status</th><th>Actions</th></tr></thead><tbody>${visible.map((o) => {
     const wa = `https://wa.me/${o.customer.phone}?text=${encodeURIComponent(`Hi ${o.customer.name}, your YARNICORN order ${o.orderNo} is now ${o.orderStatus}.`)}`;
     const history = (o.history || []).map((h) => `${esc(h.what)} — ${esc(h.who)} — ${esc(new Date(h.at).toLocaleString("en-IN"))}`).join("<br>");
+    const destination = [o.customer.address, o.customer.locality, o.customer.district, o.customer.state].filter(Boolean).join(", ");
     return `<tr data-no="${esc(o.orderNo)}"><td class="nowrap"><strong>${esc(o.orderNo)}</strong>${o.needsAttention?'<br><span class="attention">Check stock</span>':''}${history?`<details><summary>History</summary><small>${history}</small></details>`:''}</td>
       <td class="nowrap">${esc(new Date(o.createdAt).toLocaleString("en-IN", { dateStyle:"medium", timeStyle:"short" }))}</td><td>${esc(o.customer.name)}</td>
       <td class="nowrap"><a href="tel:${esc(o.customer.phone)}">${esc(o.customer.phone)}</a></td><td>${esc(o.customer.email)}</td>
-      <td style="min-width:200px">${esc(o.customer.address)} - ${esc(o.customer.pin)}</td><td style="min-width:180px">${o.items.map((i)=>`${esc(i.name)} (${esc(i.color)}) × ${i.qty}`).join("<br>")}</td>
+      <td style="min-width:200px">${esc(destination)} - ${esc(o.customer.pin)}</td><td style="min-width:180px">${o.items.map((i)=>`${esc(i.name)} (${esc(i.color)}) × ${i.qty}`).join("<br>")}</td>
       <td style="min-width:120px">${esc(o.customer.notes || "-")}</td><td class="nowrap"><strong>${inr(o.total)}</strong><br><small>incl. ${o.delivery?inr(o.delivery):"free"} delivery</small></td>
       <td><select data-k="paymentStatus" aria-label="Payment status for ${esc(o.orderNo)}">${opts(PAY,o.paymentStatus)}</select></td><td><select data-k="orderStatus" aria-label="Order status for ${esc(o.orderNo)}">${opts(STAT,o.orderStatus)}</select></td>
       <td class="nowrap"><button class="btn small ghost" data-print="${esc(o.orderNo)}">Print</button> <a class="btn small wa" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a></td></tr>`;
@@ -115,12 +116,12 @@ $("#ordersWrap").addEventListener("change", async (e) => {
 
 /* ---------- products ---------- */
 function pReset() {
-  $("#pForm").reset(); $("#p_id").value = ""; photo = ""; $("#p_featured").checked = false;
-  $("#p_preview").hidden = true; $("#p_rmWrap").hidden = true; $("#pFormTitle").textContent = "Add a product"; $("#pMsg").textContent = "";
+  $("#pForm").reset(); $("#p_id").value = ""; photos = []; $("#p_featured").checked = false;
+  $("#p_previews").innerHTML = ""; $("#p_rmWrap").hidden = true; $("#pFormTitle").textContent = "Add a product"; $("#pMsg").textContent = "";
 }
 async function loadProducts() {
   try {
-    const d = await (await fetch("/api/products")).json();
+    const d = await api("/products");
     products = d.products;
     const cat = $("#p_category");
     if (!cat.options.length) cat.innerHTML = d.categories.map((c) => `<option>${esc(c)}</option>`).join("");
@@ -145,7 +146,12 @@ $("#productList").addEventListener("click", async (e) => {
     $("#p_category").value = p.category; $("#p_colors").value = p.colors.join(", "); $("#p_tag").value = p.tag || "";
     $("#p_emoji").value = p.emoji || ""; $("#p_desc").value = p.description || "";
     $("#p_featured").checked = !!p.featured;
-    if (p.image) { $("#p_preview").src = p.image; $("#p_preview").hidden = false; $("#p_rmWrap").hidden = false; }
+    $("#p_materials").value = p.materials || ""; $("#p_dimensions").value = p.dimensions || "";
+    const currentImages = p.images?.length ? p.images : (p.image ? [p.image] : []);
+    if (currentImages.length) {
+      $("#p_previews").innerHTML = currentImages.map((src) => `<img class="preview" src="${esc(src)}" alt="Current product photo">`).join("");
+      $("#p_rmWrap").hidden = false;
+    }
     $("#pFormTitle").textContent = "Edit: " + p.name;
     $("#pForm").scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -178,9 +184,16 @@ function resizeImage(file) {
   });
 }
 $("#p_photo").addEventListener("change", async (e) => {
-  const f = e.target.files[0]; if (!f) return;
-  try { photo = await resizeImage(f); $("#p_preview").src = photo; $("#p_preview").hidden = false; $("#p_rm").checked = false; }
-  catch (err) { photo = ""; $("#pMsg").innerHTML = `<span class="error">${esc(err.message)}</span>`; }
+  const files = [...e.target.files]; if (!files.length) return;
+  if (files.length > 3) { e.target.value = ""; $("#pMsg").innerHTML = `<span class="error">Choose up to 3 photos.</span>`; return; }
+  try {
+    const nextPhotos = await Promise.all(files.map(resizeImage));
+    photos = nextPhotos;
+    $("#p_previews").innerHTML = photos.map((src) => `<img class="preview" src="${src}" alt="New product photo preview">`).join("");
+    $("#p_rm").checked = false;
+    $("#p_rmWrap").hidden = !$("#p_id").value;
+    $("#pMsg").textContent = "";
+  } catch (err) { photos = []; $("#pMsg").innerHTML = `<span class="error">${esc(err.message)}</span>`; }
 });
 $("#pReset").addEventListener("click", pReset);
 $("#pForm").addEventListener("submit", async (e) => {
@@ -188,7 +201,9 @@ $("#pForm").addEventListener("submit", async (e) => {
   const body = {
     id: $("#p_id").value || undefined, name: $("#p_name").value, price: $("#p_price").value, stock: $("#p_stock").value,
     category: $("#p_category").value, colors: $("#p_colors").value, tag: $("#p_tag").value, emoji: $("#p_emoji").value,
-    description: $("#p_desc").value, featured: $("#p_featured").checked, image: photo || undefined, removeImage: !photo && $("#p_rm").checked,
+    description: $("#p_desc").value, featured: $("#p_featured").checked, materials: $("#p_materials").value,
+    dimensions: $("#p_dimensions").value, images: photos.length ? photos : undefined,
+    removeImage: !photos.length && $("#p_rm").checked,
   };
   if (!body.name.trim() || !(Number(body.price) > 0)) { $("#pMsg").innerHTML = `<span class="error">Enter a name and a price above ₹0.</span>`; return; }
   const btn = $("#pSave"); btn.disabled = true; $("#pMsg").textContent = "Saving…";
@@ -236,7 +251,8 @@ $("#ordersWrap").addEventListener("click", (e) => {
   const b=e.target.closest("[data-print]"); if(!b)return;
   const o=allOrders.find((x)=>x.orderNo===b.dataset.print); if(!o)return;
   const w=window.open("","_blank","width=760,height=900"); if(!w)return;
-  w.document.write(`<!doctype html><html><head><title>Packing slip ${esc(o.orderNo)}</title><style>body{font-family:Arial;padding:24px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #aaa;padding:8px;text-align:left}@media print{button{display:none}}</style></head><body><h1>YARNICORN Packing Slip</h1><p><strong>${esc(o.orderNo)}</strong> · ${esc(o.createdAt)}</p><h2>${esc(o.customer.name)} · ${esc(o.customer.phone)}</h2><p>${esc(o.customer.address)} - ${esc(o.customer.pin)}</p><table><thead><tr><th>Item</th><th>Colour</th><th>Qty</th></tr></thead><tbody>${o.items.map((i)=>`<tr><td>${esc(i.name)}</td><td>${esc(i.color)}</td><td>${i.qty}</td></tr>`).join("")}</tbody></table><p><strong>Total: ${inr(o.total)}</strong></p><p>Notes: ${esc(o.customer.notes||"-")}</p><button onclick="print()">Print</button></body></html>`); w.document.close();
+  const destination = [o.customer.address, o.customer.locality, o.customer.district, o.customer.state].filter(Boolean).join(", ");
+  w.document.write(`<!doctype html><html><head><title>Packing Slip ${esc(o.orderNo)}</title><style>body{font-family:Arial;padding:24px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #aaa;padding:8px;text-align:left}@media print{button{display:none}}</style></head><body><h1>YARNICORN Packing Slip</h1><p><strong>${esc(o.orderNo)}</strong> · ${esc(o.createdAt)}</p><h2>${esc(o.customer.name)} · ${esc(o.customer.phone)}</h2><p>${esc(destination)} - ${esc(o.customer.pin)}</p><table><thead><tr><th>Item</th><th>Colour</th><th>Qty</th></tr></thead><tbody>${o.items.map((i)=>`<tr><td>${esc(i.name)}</td><td>${esc(i.color)}</td><td>${i.qty}</td></tr>`).join("")}</tbody></table><p><strong>Total: ${inr(o.total)}</strong></p><p>Notes: ${esc(o.customer.notes||"-")}</p><button onclick="print()">Print</button></body></html>`); w.document.close();
 });
 
 if (token) showApp();
