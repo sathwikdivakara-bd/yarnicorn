@@ -504,11 +504,11 @@ $("#trackForm").addEventListener("submit", async (e) => {
 /* ---------- theme + start ---------- */
 const root = document.documentElement;
 function setTheme(t) {
-  if (t) root.dataset.theme = t; else delete root.dataset.theme;
+  root.dataset.theme = t || "light";
   const dark = t === "dark" || (!t && matchMedia("(prefers-color-scheme: dark)").matches);
   $("#themeBtn").textContent = dark ? "☀️" : "🌙";
 }
-setTheme(ls.get("yc_theme", null));
+setTheme(ls.get("yc_theme", "light"));
 $("#themeBtn").addEventListener("click", () => {
   const dark = root.dataset.theme === "dark" || (!root.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches);
   const next = dark ? "light" : "dark"; ls.set("yc_theme", next); setTheme(next);
