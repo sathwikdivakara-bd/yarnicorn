@@ -20,7 +20,7 @@ async function api(path, opts = {}) {
 /* ---------- state ---------- */
 const S = {
   products: [], cats: [], cat: "all", loaded: false, failed: false,
-  settings: { whatsapp: "919108186610", instagram: "", email: "", upiId: "7975370066@ybl", deliveryCharge: 60, freeThreshold: 999, razorpayEnabled: false },
+  settings: { whatsapp: "91903565708", instagram: "", email: "", upiId: "7975370066@ybl", deliveryCharge: 60, freeThreshold: 999, razorpayEnabled: false },
   sel: {}, cart: ls.get("yc_cart", []),
   view: "cart", form: ls.get("yc_form", {}), order: null, rz: null, msg: "", busy: false, formErr: "",
   search: "", sort: "newest", quickId: null, locations: [], locationMessage: "", pinLookup: 0,
