@@ -1,4 +1,5 @@
 import { getStore } from "@netlify/blobs";
+import { del as deleteVercelBlob, get as getVercelBlob, list as listVercelBlobs, put as putVercelBlob } from "@vercel/blob";
 import crypto from "node:crypto";
 
 export const config = { path: "/api/*" };
@@ -37,7 +38,44 @@ const sha = (s) => crypto.createHash("sha256").update(s).digest();
 const safeEq = (a, b) => crypto.timingSafeEqual(sha(String(a)), sha(String(b)));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const env = (k) => process.env[k] || "";
-const store = () => getStore({ name: "yarnicorn", consistency: "strong" });
+function vercelStore() {
+  const options = { access: "private" };
+  return {
+    async get(key, opts = {}) {
+      const blob = await getVercelBlob(key, { ...options, useCache: false });
+      if (!blob || blob.statusCode !== 200) return null;
+      const value = await new Response(blob.stream).text();
+      return opts.type === "json" ? JSON.parse(value) : value;
+    },
+    async setJSON(key, value) {
+      await putVercelBlob(key, JSON.stringify(value), { ...options, allowOverwrite: true, contentType: "application/json" });
+    },
+    async set(key, value) {
+      await putVercelBlob(key, value, { ...options, allowOverwrite: true, contentType: "text/plain; charset=utf-8" });
+    },
+    async delete(key) {
+      await deleteVercelBlob(key);
+    },
+    async list({ prefix }) {
+      const blobs = [];
+      let cursor;
+      do {
+        const page = await listVercelBlobs({ prefix, limit: 1000, cursor });
+        blobs.push(...page.blobs.map((blob) => ({ key: blob.pathname })));
+        cursor = page.hasMore ? page.cursor : undefined;
+      } while (cursor);
+      return { blobs };
+    },
+  };
+}
+const usingVercelStorage = () => env("VERCEL") === "1" || env("YARNICORN_STORAGE") === "vercel";
+const store = () => {
+  if (!usingVercelStorage()) return getStore({ name: "yarnicorn", consistency: "strong" });
+  if (!env("BLOB_READ_WRITE_TOKEN") && !(env("BLOB_STORE_ID") && env("VERCEL_OIDC_TOKEN"))) {
+    bad(500, "Server storage is not configured. Connect a private Vercel Blob store to this project.");
+  }
+  return vercelStore();
+};
 
 const clientIp = (req) => (req.headers.get("x-nf-client-connection-ip") || req.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim().slice(0,100);
 async function rateLimit(s, req, scope, max, windowMs) {
@@ -453,23 +491,30 @@ async function adminSettingsSave(req, s) {
 export default async (req) => {
   try {
     const url = new URL(req.url);
-    const path = url.pathname.replace(/^\/api/, "").replace(/\/+$/, "") || "/";
+    const routedPath = url.searchParams.get("_route");
+    if (routedPath !== null) url.searchParams.delete("_route");
+    const path = (routedPath === null ? url.pathname.replace(/^\/api/, "") : `/${routedPath}`)
+      .replace(/\/+$/, "") || "/";
     const m = req.method;
-    const s = store();
+    let requestStore;
+    const getRequestStore = () => {
+      if (!requestStore) requestStore = store();
+      return requestStore;
+    };
 
     if (path === "/products" && m === "GET") {
-      const products = (await getProducts(s)).map(pubProduct).sort((a, b) => (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
+      const products = (await getProducts(getRequestStore())).map(pubProduct).sort((a, b) => (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
       return J({ products, categories: CATEGORIES });
     }
     if (path === "/settings" && m === "GET") {
-      const st = await getSettings(s);
+      const st = await getSettings(getRequestStore());
       return J({ settings: { ...st, razorpayEnabled: rzpOn() } });
     }
-    if (path === "/pincode" && m === "GET") return await lookupPincode(req, url, s);
-    if (path === "/image" && m === "GET") return await image(url, s);
-    if (path === "/order" && m === "POST") return await placeOrder(req, s);
-    if (path === "/verify" && m === "POST") return await verifyPayment(req, s);
-    if (path === "/track" && m === "GET") return await track(req, url, s);
+    if (path === "/pincode" && m === "GET") return await lookupPincode(req, url, getRequestStore());
+    if (path === "/image" && m === "GET") return await image(url, getRequestStore());
+    if (path === "/order" && m === "POST") return await placeOrder(req, getRequestStore());
+    if (path === "/verify" && m === "POST") return await verifyPayment(req, getRequestStore());
+    if (path === "/track" && m === "GET") return await track(req, url, getRequestStore());
     if (path === "/razorpay-webhook" && m === "POST") {
       if (!env("RAZORPAY_WEBHOOK_SECRET")) return J({ error: "Webhook is not configured" }, 500);
       const raw = await req.text();
@@ -482,21 +527,21 @@ export default async (req) => {
       if (payload.event === "payment.captured" || payload.event === "order.paid") {
         const entity = payload.payload?.payment?.entity || payload.payload?.order?.entity || {};
         const rid = entity.order_id || entity.id || "";
-        if (rid) await markPaidFromRazorpay(s, rid, entity.id || "");
+        if (rid) await markPaidFromRazorpay(getRequestStore(), rid, entity.id || "");
       }
       return J({ received: true });
     }
-    if (path === "/admin/login" && m === "POST") return await adminLogin(req, s);
+    if (path === "/admin/login" && m === "POST") return await adminLogin(req, getRequestStore());
 
     if (path.startsWith("/admin/")) {
       requireAdmin(req);
-      if (path === "/admin/orders" && m === "GET") return await adminOrders(s);
-      if (path === "/admin/stats" && m === "GET") return await adminStats(s);
-      if (path === "/admin/order" && m === "POST") return await adminOrderUpdate(req, s);
-      if (path === "/admin/product" && m === "POST") return await adminProductSave(req, s);
-      if (path === "/admin/product" && m === "DELETE") return await adminProductDelete(url, s);
-      if (path === "/admin/settings" && m === "GET") return J({ settings: await getSettings(s) });
-      if (path === "/admin/settings" && m === "POST") return await adminSettingsSave(req, s);
+      if (path === "/admin/orders" && m === "GET") return await adminOrders(getRequestStore());
+      if (path === "/admin/stats" && m === "GET") return await adminStats(getRequestStore());
+      if (path === "/admin/order" && m === "POST") return await adminOrderUpdate(req, getRequestStore());
+      if (path === "/admin/product" && m === "POST") return await adminProductSave(req, getRequestStore());
+      if (path === "/admin/product" && m === "DELETE") return await adminProductDelete(url, getRequestStore());
+      if (path === "/admin/settings" && m === "GET") return J({ settings: await getSettings(getRequestStore()) });
+      if (path === "/admin/settings" && m === "POST") return await adminSettingsSave(req, getRequestStore());
     }
     return J({ error: "Not found" }, 404);
   } catch (e) {

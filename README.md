@@ -32,12 +32,18 @@ Leave the two Razorpay lines out to test the UPI/WhatsApp fallback flow.
 ## Deploy
 > **Important:** drag-and-drop deploys on Netlify do **NOT** run Netlify Functions. The shop would load but `/api/*` would fail. Deploy through **GitHub** or the **Netlify CLI**.
 
-**Option A: GitHub**
+**Option A: Vercel**
+1. Import this GitHub repo into Vercel and set the Output Directory to `public` (also configured in `vercel.json`).
+2. In Vercel Storage, create a **private Blob** store and connect it to this project for Production and Preview. This supplies the OIDC credentials used for persistent products, orders, settings and photos.
+3. Add `ADMIN_PASSWORD`, `TOKEN_SECRET`, and any Razorpay environment variables listed below under Project Settings → Environment Variables, then redeploy.
+4. Vercel Blob storage is separate from Netlify Blobs; existing Netlify data is not copied automatically.
+
+**Option B: Netlify**
 1. Push this folder to a GitHub repo.
 2. Netlify → *Add new site → Import an existing project* → pick the repo. Settings are read from `netlify.toml`.
 3. Add the environment variables below, then redeploy.
 
-**Option B: CLI**
+**Option C: Netlify CLI**
 ```bash
 npx netlify login
 npx netlify init        # first time
