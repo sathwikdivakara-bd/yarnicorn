@@ -1,20 +1,26 @@
 import { getStore } from "@netlify/blobs";
-import { del as deleteVercelBlob, get as getVercelBlob, list as listVercelBlobs, put as putVercelBlob } from "@vercel/blob";
 import crypto from "node:crypto";
 
 export const config = { path: "/api/*" };
 
-const CATEGORIES = ["flowers", "bouquets", "plushies", "keychains", "bags", "accessories", "custom gifts"];
+const DEFAULT_CATEGORIES = [
+  { slug: "bags", name: "Bags" },
+  { slug: "keychains", name: "Keychains" },
+  { slug: "flowers", name: "Flowers" },
+  { slug: "scarves", name: "Scarves" },
+  { slug: "spiderman-collection", name: "Spider-Man Collection" },
+];
 const PAY = ["Pending", "Paid", "Failed", "Refunded"];
 const STAT = ["Placed", "Preparing", "Shipped", "Delivered", "Cancelled"];
 const DEF_SETTINGS = {
-  whatsapp: "9035656708",
+  whatsapp: "919108186610",
   instagram: "https://instagram.com/yarnicorn",
   email: "hello@yarnicorn.in",
   upiId: "7975370066@ybl",
   deliveryCharge: 60,
   freeThreshold: 999,
   announcement: "",
+  categories: DEFAULT_CATEGORIES,
 };
 
 class HttpError extends Error {
@@ -38,44 +44,20 @@ const sha = (s) => crypto.createHash("sha256").update(s).digest();
 const safeEq = (a, b) => crypto.timingSafeEqual(sha(String(a)), sha(String(b)));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const env = (k) => process.env[k] || "";
-function vercelStore() {
-  const options = { access: "private" };
-  return {
-    async get(key, opts = {}) {
-      const blob = await getVercelBlob(key, { ...options, useCache: false });
-      if (!blob || blob.statusCode !== 200) return null;
-      const value = await new Response(blob.stream).text();
-      return opts.type === "json" ? JSON.parse(value) : value;
-    },
-    async setJSON(key, value) {
-      await putVercelBlob(key, JSON.stringify(value), { ...options, allowOverwrite: true, contentType: "application/json" });
-    },
-    async set(key, value) {
-      await putVercelBlob(key, value, { ...options, allowOverwrite: true, contentType: "text/plain; charset=utf-8" });
-    },
-    async delete(key) {
-      await deleteVercelBlob(key);
-    },
-    async list({ prefix }) {
-      const blobs = [];
-      let cursor;
-      do {
-        const page = await listVercelBlobs({ prefix, limit: 1000, cursor });
-        blobs.push(...page.blobs.map((blob) => ({ key: blob.pathname })));
-        cursor = page.hasMore ? page.cursor : undefined;
-      } while (cursor);
-      return { blobs };
-    },
-  };
-}
-const usingVercelStorage = () => env("VERCEL") === "1" || env("YARNICORN_STORAGE") === "vercel";
-const store = () => {
-  if (!usingVercelStorage()) return getStore({ name: "yarnicorn", consistency: "strong" });
-  if (!env("BLOB_READ_WRITE_TOKEN") && !(env("BLOB_STORE_ID") && env("VERCEL_OIDC_TOKEN"))) {
-    bad(500, "Server storage is not configured. Connect a private Vercel Blob store to this project.");
+const locks = new Map();
+async function withLock(key, action) {
+  const previous = locks.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => { release = resolve; });
+  locks.set(key, current);
+  await previous;
+  try { return await action(); }
+  finally {
+    release();
+    if (locks.get(key) === current) locks.delete(key);
   }
-  return vercelStore();
-};
+}
+const store = () => getStore({ name: "yarnicorn", consistency: "strong" });
 
 const clientIp = (req) => (req.headers.get("x-nf-client-connection-ip") || req.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim().slice(0,100);
 async function rateLimit(s, req, scope, max, windowMs) {
@@ -86,6 +68,19 @@ async function rateLimit(s, req, scope, max, windowMs) {
   record.count++;
   await s.setJSON(key, record);
   if (record.count > max) bad(429, scope === "login" ? "Too many login attempts. Try again later." : "Too many requests. Try again later.");
+}
+async function loginRateLimit(s, req, action) {
+  const key = `rate:login:${crypto.createHash("sha256").update(clientIp(req)).digest("hex")}`;
+  const now = Date.now();
+  const current = await s.get(key, { type: "json" });
+  const record = current && current.until > now ? current : { until: now + 15 * 60 * 1000, count: 0 };
+  if (record.count >= 8) bad(429, "Too many login attempts. Try again later.");
+  if (action === "failure") {
+    record.count++;
+    await s.setJSON(key, record);
+  } else if (action === "success" && current) {
+    await s.delete(key);
+  }
 }
 
 async function readBody(req, limit = 20000) {
@@ -113,29 +108,132 @@ function requireAdmin(req) {
 /* ---------- data ---------- */
 async function getSettings(s) {
   const saved = (await s.get("settings", { type: "json" })) || {};
-  return { ...DEF_SETTINGS, ...saved };
+  const categories = normalizeCategories(saved.categories, false);
+  return { ...DEF_SETTINGS, ...saved, categories };
+}
+function normalizeCategories(value, strict = true) {
+  if (!Array.isArray(value)) {
+    if (strict) bad(400, "Categories must be a list");
+    return DEFAULT_CATEGORIES.map((category) => ({ ...category }));
+  }
+  const categories = [];
+  const slugs = new Set();
+  for (const raw of value) {
+    const slug = clean(raw?.slug, 48).toLowerCase();
+    const name = clean(raw?.name, 48);
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || name.length < 2 || slugs.has(slug)) {
+      if (strict) bad(400, "Each category needs a unique slug and a name");
+      return DEFAULT_CATEGORIES.map((category) => ({ ...category }));
+    }
+    slugs.add(slug);
+    categories.push({ slug, name });
+  }
+  if (categories.length > 30) {
+    if (strict) bad(400, "A maximum of 30 categories is allowed");
+    return DEFAULT_CATEGORIES.map((category) => ({ ...category }));
+  }
+  return categories;
+}
+async function readProductsVersioned(s) {
+  if (typeof s.getWithMetadata === "function") {
+    const result = await s.getWithMetadata("products", { type: "json" });
+    const value = result.data;
+    return {
+      products: Array.isArray(value) ? value : Array.isArray(value?.products) ? value.products : null,
+      etag: result.etag,
+    };
+  }
+  const value = await s.get("products", { type: "json" });
+  const serialized = value === null ? "" : JSON.stringify(value);
+  return {
+    products: Array.isArray(value) ? value : Array.isArray(value?.products) ? value.products : null,
+    etag: crypto.createHash("sha256").update(serialized).digest("hex"),
+  };
+}
+async function writeProducts(s, products) {
+  await s.setJSON("products", { revision: crypto.randomBytes(12).toString("hex"), products });
+}
+async function mutateProducts(s, update, message = "Products changed during this update. Please try again.") {
+  return withLock("products", async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const snapshot = await readProductsVersioned(s);
+      const products = snapshot.products || seedProducts();
+      const result = await update(products);
+      const latest = await readProductsVersioned(s);
+      if (latest.etag !== snapshot.etag) continue;
+      await writeProducts(s, products);
+      const saved = await readProductsVersioned(s);
+      if (saved.products && JSON.stringify(saved.products) === JSON.stringify(products)) return result;
+    }
+    bad(409, message);
+  });
 }
 function seedProducts() {
   const now = Date.now();
   return [
     { id: "p_sunflower", name: "Sunflower Bloom", price: 199, stock: 15, category: "flowers", colors: ["Yellow", "Cream", "Blush Pink"], tag: "Bestseller", emoji: "🌻", description: "A cheerful hand-crocheted sunflower that never wilts. Perfect for desks and shelves.", images: [], imageVer: 0, featured: true, createdAt: now, updatedAt: now },
-    { id: "p_bunny", name: "Bunny Plushie", price: 549, stock: 6, category: "plushies", colors: ["Cream", "Pastel Pink", "Sage"], tag: "New", emoji: "🐰", description: "Soft, huggable amigurumi bunny made with baby-soft cotton yarn.", images: [], imageVer: 0, featured: false, createdAt: now - 86400000, updatedAt: now },
-    { id: "p_bouquet", name: "Tulip Bouquet", price: 899, stock: 4, category: "bouquets", colors: ["Pastel Mix", "Pink", "Peach"], tag: "Gift favourite", emoji: "💐", description: "A bouquet of five crochet tulips wrapped in a ribbon. A gift that lasts forever.", images: [], imageVer: 0, featured: true, createdAt: now - 172800000, updatedAt: now },
+    { id: "p_keychain", name: "Little Loop Keychain", price: 149, stock: 12, category: "keychains", colors: ["Blush Pink", "Copper", "Cream"], tag: "Gift favourite", emoji: "🧶", description: "A compact hand-crocheted charm to add a little colour to your keys or bag.", images: [], imageVer: 0, featured: false, createdAt: now - 86400000, updatedAt: now },
+    { id: "p_crochet_bag", name: "Everyday Crochet Pouch", price: 699, stock: 5, category: "bags", colors: ["Rose", "Cream", "Copper"], tag: "New", emoji: "👜", description: "A soft, hand-crocheted pouch for the small things you like to keep close.", images: [], imageVer: 0, featured: true, createdAt: now - 172800000, updatedAt: now },
   ];
 }
 async function getProducts(s) {
-  let list = await s.get("products", { type: "json" });
-  if (!Array.isArray(list)) { list = seedProducts(); await s.setJSON("products", list); }
+  let list = (await readProductsVersioned(s)).products;
+  if (!Array.isArray(list) || !list.length) { list = seedProducts(); await writeProducts(s, list); }
   return list;
 }
-const pubProduct = (p) => ({
-  id: p.id, name: p.name, price: p.price, stock: p.stock, category: p.category,
-  colors: p.colors, tag: p.tag, emoji: p.emoji, description: p.description,
-  materials: p.materials || "", dimensions: p.dimensions || "",
-  featured: !!p.featured, createdAt: p.createdAt || p.updatedAt || 0, updatedAt: p.updatedAt || 0,
-  image: p.imageVer ? `/api/image?id=${encodeURIComponent(p.id)}&n=0&v=${p.imageVer}` : "",
-  images: Array.from({ length: p.imageCount || (p.imageVer ? 1 : 0) }, (_, n) => `/api/image?id=${encodeURIComponent(p.id)}&n=${n}&v=${p.imageVer || 0}`),
-});
+function imageEntries(p) {
+  if (Array.isArray(p.images) && p.images.length && p.images.every((image) => image && Number.isInteger(image.n) && Number.isFinite(image.v))) {
+    return p.images.slice(0, 6);
+  }
+  const count = Math.min(6, p.imageCount || (p.imageVer ? 1 : 0));
+  return Array.from({ length: count }, (_, n) => ({ n, v: p.imageVer || 0 }));
+}
+function normalizeOptions(value, colors = []) {
+  const groups = [];
+  const names = new Set();
+  if (value !== undefined && value !== null && !Array.isArray(value)) bad(400, "Product options must be a list");
+  if (Array.isArray(value)) {
+    if (value.length > 3) bad(400, "A product can have at most 3 option groups");
+    for (const raw of value) {
+      const name = clean(raw?.name, 32);
+      const key = name.toLowerCase();
+      if (!name || names.has(key) || !Array.isArray(raw.values) || raw.values.length > 12) {
+        bad(400, "Each option group needs a unique name and up to 12 values");
+      }
+      const values = [];
+      const seen = new Set();
+      for (const rawValue of raw.values) {
+        const valueName = clean(typeof rawValue === "string" ? rawValue : rawValue?.name, 32);
+        const extraPrice = int(typeof rawValue === "string" ? 0 : rawValue?.extraPrice, 0, 100000, -1);
+        if (!valueName || extraPrice < 0 || seen.has(valueName.toLowerCase())) bad(400, "Option values or extra prices are invalid");
+        seen.add(valueName.toLowerCase());
+        values.push({ name: valueName, extraPrice });
+      }
+      if (!values.length) bad(400, "Each option group needs at least one value");
+      names.add(key);
+      groups.push({ name, values });
+    }
+  }
+  const colourGroup = groups.find((group) => group.name.toLowerCase() === "colour" || group.name.toLowerCase() === "color");
+  if (!colourGroup && colors.length) {
+    if (groups.length >= 3) bad(400, "A product can have at most 3 option groups including Colour");
+    groups.unshift({ name: "Colour", values: colors.map((name) => ({ name, extraPrice: 0 })) });
+  }
+  return groups;
+}
+const productOptions = (product) => normalizeOptions(product.options, Array.isArray(product.colors) ? product.colors : []);
+const imageUrl = (p, image) => `/api/image?id=${encodeURIComponent(p.id)}&n=${image.n}&v=${image.v}`;
+const pubProduct = (p) => {
+  const images = imageEntries(p).map((image) => imageUrl(p, image));
+  return {
+    id: p.id, name: p.name, price: p.price, stock: p.stock, category: p.category,
+    colors: p.colors, tag: p.tag, emoji: p.emoji, description: p.description,
+    materials: p.materials || "", dimensions: p.dimensions || "",
+    featured: !!p.featured, createdAt: p.createdAt || p.updatedAt || 0, updatedAt: p.updatedAt || 0,
+    allowNote: !!p.allowNote, options: productOptions(p),
+    image: images[0] || "", images,
+  };
+};
 const pubOrder = (o) => ({
   orderNo: o.orderNo, createdAt: o.createdAt, updatedAt: o.updatedAt || o.createdAt, customer: o.customer, items: o.items,
   subtotal: o.subtotal, delivery: o.delivery, total: o.total,
@@ -143,12 +241,16 @@ const pubOrder = (o) => ({
   needsAttention: !!o.needsAttention, stockReduced: !!o.stockReduced, stockRestored: !!o.stockRestored,
   history: Array.isArray(o.history) ? o.history.slice(-20) : [],
 });
+const pubTrackedOrder = (o) => ({
+  orderNo: o.orderNo, createdAt: o.createdAt, paymentStatus: o.paymentStatus, orderStatus: o.orderStatus,
+  items: o.items.map(({ name, color, qty, options, note }) => ({ name, color, qty, ...(options ? { options } : {}), ...(note ? { note } : {}) })),
+  total: o.total,
+});
 const getOrder = (s, no) => s.get(`order:${no}`, { type: "json" });
 const saveOrder = (s, o) => s.setJSON(`order:${o.orderNo}`, o);
 
 async function mutateStock(s, order, direction) {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const products = await getProducts(s);
+  return mutateProducts(s, (products) => {
     let needsAttention = false;
     for (const it of order.items) {
       const p = products.find((x) => x.id === it.id);
@@ -159,13 +261,14 @@ async function mutateStock(s, order, direction) {
       } else p.stock = Math.min(9999, p.stock + it.qty);
       p.updatedAt = Date.now();
     }
-    await s.setJSON("products", products);
     return needsAttention;
-  }
-  bad(409, "Stock changed during checkout. Please try again.");
+  }, "Stock changed during checkout. Please try again.");
 }
 async function reduceStock(s, order) {
-  if (order.stockReduced && !order.stockRestored) return false;
+  if (order.stockReduced) {
+    if (order.stockRestored) order.needsAttention = true;
+    return !!order.needsAttention;
+  }
   const needsAttention = await mutateStock(s, order, "reduce");
   order.stockReduced = true;
   order.stockRestored = false;
@@ -226,12 +329,23 @@ async function placeOrder(req, s) {
     if (!p) bad(400, "A product in your cart is no longer available");
     const qty = int(raw.qty, 1, 99, 0);
     if (!qty) bad(400, "Invalid quantity");
-    const color = p.colors.includes(raw.color) ? raw.color : p.colors[0];
+    const options = {};
+    let extraPrice = 0;
+    for (const group of productOptions(p)) {
+      const requested = raw.options?.[group.name] ?? (group.name.toLowerCase() === "colour" ? raw.color : undefined);
+      const selected = group.values.find((value) => value.name === requested) || group.values[0];
+      options[group.name] = selected.name;
+      extraPrice += selected.extraPrice;
+    }
+    const color = options.Colour || options.Color || (Array.isArray(p.colors) && p.colors.includes(raw.color) ? raw.color : p.colors?.[0] || "");
+    const note = p.allowNote ? clean(raw.note, 80) : "";
     const total = (perProduct.get(p.id) || 0) + qty;
     if (total > p.stock) bad(409, p.stock > 0 ? `Only ${p.stock} left of ${p.name}` : `${p.name} is out of stock`);
     perProduct.set(p.id, total);
-    const key = `${p.id}|${color}`;
-    const line = lines.get(key) || { id: p.id, name: p.name, color, qty: 0, price: p.price, emoji: p.emoji };
+    const unitPrice = p.price + extraPrice;
+    const key = `${p.id}|${JSON.stringify(options)}|${note}`;
+    const cover = imageEntries(p)[0];
+    const line = lines.get(key) || { id: p.id, name: p.name, color, options, note, qty: 0, price: unitPrice, emoji: p.emoji, image: cover ? imageUrl(p, cover) : "" };
     line.qty += qty;
     lines.set(key, line);
   }
@@ -256,21 +370,29 @@ async function placeOrder(req, s) {
   return J({ order: pubOrder(order), razorpay }, 201);
 }
 
+async function setOrderPaid(s, orderNo, pid, who) {
+  return withLock(`order:${orderNo}`, async () => {
+    const order = await getOrder(s, orderNo);
+    if (!order) return null;
+    if (order.paymentStatus !== "Paid" || !order.stockReduced) {
+      order.paymentStatus = "Paid";
+      order.razorpayPaymentId = pid.slice(0, 60);
+      await reduceStock(s, order);
+      order.updatedAt = new Date().toISOString();
+      order.history = Array.isArray(order.history) ? order.history : [];
+      order.history.push({ at: order.updatedAt, who, what: "Payment captured" });
+      await saveOrder(s, order);
+    }
+    return order;
+  });
+}
+
 async function markPaidFromRazorpay(s, rid, pid = "") {
   const { blobs } = await s.list({ prefix: "order:" });
   for (const x of blobs) {
     const order = await s.get(x.key, { type: "json" });
     if (!order || order.razorpayOrderId !== rid) continue;
-    if (order.paymentStatus !== "Paid") {
-      order.paymentStatus = "Paid";
-      order.razorpayPaymentId = pid.slice(0, 60);
-      await reduceStock(s, order);
-      order.updatedAt = new Date().toISOString();
-      order.history = order.history || [];
-      order.history.push({ at: order.updatedAt, who: "Razorpay", what: "Payment captured" });
-      await saveOrder(s, order);
-    }
-    return order;
+    return setOrderPaid(s, order.orderNo, pid, "Razorpay");
   }
   return null;
 }
@@ -285,16 +407,8 @@ async function verifyPayment(req, s) {
   if (!order || !order.razorpayOrderId || order.razorpayOrderId !== rid || !pid || !sig) bad(400, "Invalid payment details");
   const expected = crypto.createHmac("sha256", env("RAZORPAY_KEY_SECRET")).update(`${rid}|${pid}`).digest("hex");
   if (!safeEq(expected, sig)) bad(400, "Payment verification failed");
-  if (order.paymentStatus !== "Paid") {
-    order.paymentStatus = "Paid";
-    order.razorpayPaymentId = pid.slice(0, 60);
-    await reduceStock(s, order);
-    order.updatedAt = new Date().toISOString();
-    order.history = order.history || [];
-    order.history.push({ at: order.updatedAt, who: "Razorpay", what: "Payment verified" });
-    await saveOrder(s, order);
-  }
-  return J({ order: pubOrder(order) });
+  const updated = await setOrderPaid(s, order.orderNo, pid, "Razorpay");
+  return J({ order: pubOrder(updated) });
 }
 
 async function track(req, url, s) {
@@ -304,7 +418,7 @@ async function track(req, url, s) {
   if (phone.length > 10) phone = phone.slice(-10);
   const order = no ? await getOrder(s, no) : null;
   if (!order || order.customer.phone !== phone) bad(404, "No order found with those details");
-  return J({ order: pubOrder(order) });
+  return J({ order: pubTrackedOrder(order) });
 }
 
 async function lookupPincode(req, url, s) {
@@ -338,7 +452,7 @@ async function lookupPincode(req, url, s) {
 
 async function image(url, s) {
   const id = url.searchParams.get("id") || "";
-  const n = int(url.searchParams.get("n"), 0, 2, 0);
+  const n = int(url.searchParams.get("n"), 0, 5, 0);
   if (!/^[\w-]+$/.test(id)) bad(404, "Not found");
   const data = await s.get(`img:${id}:${n}`) || (n === 0 ? await s.get(`img:${id}`) : null);
   const m = data && /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(data);
@@ -350,10 +464,15 @@ async function image(url, s) {
 
 /* ---------- admin handlers ---------- */
 async function adminLogin(req, s) {
-  await rateLimit(s, req, "login", 8, 15 * 60 * 1000);
+  await loginRateLimit(s, req, "check");
   const b = await readBody(req, 2000);
   if (!env("ADMIN_PASSWORD") || !env("TOKEN_SECRET")) bad(500, "Server is not configured: set ADMIN_PASSWORD and TOKEN_SECRET");
-  if (!safeEq(String(b.password || ""), env("ADMIN_PASSWORD"))) { await sleep(1000); bad(401, "Wrong password"); }
+  if (!safeEq(String(b.password || ""), env("ADMIN_PASSWORD"))) {
+    await sleep(1000);
+    await loginRateLimit(s, req, "failure");
+    bad(401, "Wrong password");
+  }
+  await loginRateLimit(s, req, "success");
   return J({ token: makeToken(), expiresInHours: 12 });
 }
 
@@ -380,84 +499,166 @@ async function adminOrders(s) {
 
 async function adminOrderUpdate(req, s) {
   const b = await readBody(req);
-  const order = await getOrder(s, clean(b.orderNo, 40));
-  if (!order) bad(404, "Order not found");
-  if (b.paymentStatus !== undefined) {
-    if (!PAY.includes(b.paymentStatus)) bad(400, "Invalid payment status");
-    const next = b.paymentStatus;
-    if (next === "Paid") await reduceStock(s, order);
-    if (next === "Cancelled" || next === "Refunded") await restoreStock(s, order);
-    order.paymentStatus = next;
-  }
-  if (b.orderStatus !== undefined) {
-    if (!STAT.includes(b.orderStatus)) bad(400, "Invalid order status");
-    order.orderStatus = b.orderStatus;
-    if (b.orderStatus === "Cancelled") await restoreStock(s, order);
-  }
-  order.updatedAt = new Date().toISOString();
-  order.history = order.history || [];
-  order.history.push({ at: order.updatedAt, who: "admin", what: `${b.paymentStatus ? `Payment: ${b.paymentStatus}` : ""}${b.paymentStatus && b.orderStatus ? "; " : ""}${b.orderStatus ? `Order: ${b.orderStatus}` : ""}` });
-  await saveOrder(s, order);
-  return J({ order });
+  const orderNo = clean(b.orderNo, 40);
+  const updated = await withLock(`order:${orderNo}`, async () => {
+    const order = await getOrder(s, orderNo);
+    if (!order) bad(404, "Order not found");
+    if (b.paymentStatus !== undefined) {
+      if (!PAY.includes(b.paymentStatus)) bad(400, "Invalid payment status");
+      if (b.paymentStatus === "Paid") await reduceStock(s, order);
+      if (b.paymentStatus === "Refunded") await restoreStock(s, order);
+      order.paymentStatus = b.paymentStatus;
+    }
+    if (b.orderStatus !== undefined) {
+      if (!STAT.includes(b.orderStatus)) bad(400, "Invalid order status");
+      order.orderStatus = b.orderStatus;
+      if (b.orderStatus === "Cancelled") await restoreStock(s, order);
+    }
+    order.updatedAt = new Date().toISOString();
+    order.history = Array.isArray(order.history) ? order.history : [];
+    order.history.push({ at: order.updatedAt, who: "admin", what: `${b.paymentStatus ? `Payment: ${b.paymentStatus}` : ""}${b.paymentStatus && b.orderStatus ? "; " : ""}${b.orderStatus ? `Order: ${b.orderStatus}` : ""}` });
+    await saveOrder(s, order);
+    return order;
+  });
+  return J({ order: updated });
 }
 
 async function adminProductSave(req, s) {
   const b = await readBody(req, 1400000);
-  const products = await getProducts(s);
-  const existing = b.id ? products.find((p) => p.id === b.id) : null;
-  if (b.id && !existing) bad(404, "Product not found");
-  const name = clean(b.name, 80);
-  if (name.length < 2) bad(400, "Product name is required");
-  const price = int(b.price, 1, 1000000, 0);
-  if (!price) bad(400, "Enter a valid price");
-  if (!CATEGORIES.includes(b.category)) bad(400, "Choose a valid category");
-  const colorSrc = Array.isArray(b.colors) ? b.colors.join(",") : String(b.colors || "");
-  let colors = colorSrc.split(",").map((x) => clean(x, 30)).filter(Boolean).slice(0, 12);
-  if (!colors.length) colors = ["Default"];
-  const p = existing || { id: `p_${crypto.randomBytes(5).toString("hex")}`, imageVer: 0, createdAt: Date.now() };
-  Object.assign(p, {
-    name, price, stock: int(b.stock, 0, 9999, 0), category: b.category, colors,
-    tag: clean(b.tag, 24), emoji: clean(b.emoji, 8) || "🧶", description: clean(b.description, 600),
-    materials: clean(b.materials, 160), dimensions: clean(b.dimensions, 100),
-    featured: b.featured === true, updatedAt: Date.now(),
+  const categories = (await getSettings(s)).categories;
+  const result = await mutateProducts(s, async (products) => {
+    const existing = b.id ? products.find((p) => p.id === b.id) : null;
+    if (b.id && !existing) bad(404, "Product not found");
+    const name = clean(b.name, 80);
+    if (name.length < 2) bad(400, "Product name is required");
+    const price = int(b.price, 1, 1000000, 0);
+    if (!price) bad(400, "Enter a valid price");
+    if (!categories.some((category) => category.slug === b.category) && b.category !== existing?.category) {
+      bad(400, "Choose a valid category");
+    }
+    const colorSrc = Array.isArray(b.colors) ? b.colors.join(",") : String(b.colors || "");
+    let colors = colorSrc.split(",").map((x) => clean(x, 30)).filter(Boolean).slice(0, 12);
+    const optionInput = b.options === undefined ? existing?.options : b.options;
+    if (b.options === undefined && !colors.length) colors = existing?.colors?.length ? existing.colors : ["Default"];
+    const options = normalizeOptions(optionInput, colors);
+    const colourGroup = options.find((group) => ["colour", "color"].includes(group.name.toLowerCase()));
+    colors = colourGroup ? colourGroup.values.map((value) => value.name) : [];
+    const p = existing || { id: `p_${crypto.randomBytes(5).toString("hex")}`, imageVer: 0, createdAt: Date.now() };
+    Object.assign(p, {
+      name, price, stock: int(b.stock, 0, 9999, 0), category: b.category, colors,
+      tag: clean(b.tag, 24), emoji: clean(b.emoji, 8) || "🧶", description: clean(b.description, 600),
+      materials: clean(b.materials, 160), dimensions: clean(b.dimensions, 100),
+      featured: b.featured === true, options,
+      allowNote: b.allowNote === undefined ? !!existing?.allowNote : b.allowNote === true,
+      updatedAt: Date.now(),
+    });
+    if (Array.isArray(b.images)) {
+      if (b.images.every((image) => typeof image === "string")) {
+        if (b.images.length > 3) bad(400, "A maximum of 3 photos is allowed");
+        const photos = b.images.map(validateImageData);
+        const storedImages = await s.list({ prefix: `img:${p.id}` }).then((r) => r.blobs.map((x) => x.key))
+          .then((keys) => keys.filter((key) => key === `img:${p.id}` || key.startsWith(`img:${p.id}:`)));
+        for (const key of storedImages) await s.delete(key);
+        const version = Date.now();
+        for (let n = 0; n < photos.length; n++) await s.set(`img:${p.id}:${n}`, photos[n]);
+        p.images = photos.map((_, n) => ({ n, v: version + n }));
+        p.imageCount = p.images.length;
+        p.imageVer = p.images[0]?.v || 0;
+      } else {
+        if (b.images.length > 6) bad(400, "A maximum of 6 photos is allowed");
+        const seen = new Set();
+        const images = b.images.map((image) => {
+          const n = int(image?.n, 0, 5, -1), v = int(image?.v, 1, Number.MAX_SAFE_INTEGER, 0);
+          if (n < 0 || !v || seen.has(n)) bad(400, "Photo order metadata is invalid");
+          seen.add(n);
+          return { n, v };
+        });
+        for (const image of images) {
+          if (!await s.get(`img:${p.id}:${image.n}`)) bad(400, "A referenced product photo is missing");
+        }
+        p.images = images;
+        p.imageCount = images.length;
+        p.imageVer = images[0]?.v || 0;
+      }
+    } else if (typeof b.image === "string" && b.image) {
+      if (b.image.length > 450000 || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(b.image)) bad(400, "Image is invalid or too large");
+      await s.set(`img:${p.id}:0`, b.image);
+      await s.delete(`img:${p.id}`);
+      p.imageCount = 1;
+      p.imageVer = Date.now();
+      p.images = [{ n: 0, v: p.imageVer }];
+    } else if (b.removeImage) {
+      const storedImages = await s.list({ prefix: `img:${p.id}` }).then((r) => r.blobs.map((x) => x.key))
+        .then((keys) => keys.filter((key) => key === `img:${p.id}` || key.startsWith(`img:${p.id}:`)));
+      for (const key of storedImages) await s.delete(key);
+      p.imageCount = 0;
+      p.imageVer = 0;
+      p.images = [];
+    }
+    if (!existing) products.push(p);
+    return { product: pubProduct(p), status: existing ? 200 : 201 };
   });
-  if (Array.isArray(b.images)) {
-    if (b.images.length > 3) bad(400, "A maximum of 3 photos is allowed");
-    for (const image of b.images) {
-      if (typeof image !== "string" || image.length > 450000 || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(image)) bad(400, "An image is invalid or too large");
-    }
-    const storedImages = await s.list({ prefix: `img:${p.id}` }).then((r) => r.blobs.map((x) => x.key))
-      .then((keys) => keys.filter((key) => key === `img:${p.id}` || key.startsWith(`img:${p.id}:`)));
-    for (const key of storedImages) await s.delete(key);
-    for (let n = 0; n < b.images.length; n++) {
-      await s.set(`img:${p.id}:${n}`, b.images[n]);
-    }
-    p.imageCount = b.images.length;
-    p.imageVer = b.images.length ? Date.now() : 0;
-  } else if (typeof b.image === "string" && b.image) {
-    if (b.image.length > 450000 || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(b.image)) bad(400, "Image is invalid or too large");
-    await s.set(`img:${p.id}:0`, b.image);
-    await s.delete(`img:${p.id}`);
-    p.imageCount = 1;
-    p.imageVer = Date.now();
-  } else if (b.removeImage) {
-    const storedImages = await s.list({ prefix: `img:${p.id}` }).then((r) => r.blobs.map((x) => x.key))
-      .then((keys) => keys.filter((key) => key === `img:${p.id}` || key.startsWith(`img:${p.id}:`)));
-    for (const key of storedImages) await s.delete(key);
-    p.imageCount = 0;
-    p.imageVer = 0;
+  return J({ product: result.product }, result.status);
+}
+
+function validateImageData(value) {
+  if (typeof value !== "string" || !/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.test(value)) {
+    bad(400, "Image must be a JPEG, PNG or WebP data URL");
   }
-  if (!existing) products.push(p);
-  await s.setJSON("products", products);
-  return J({ product: pubProduct(p) }, existing ? 200 : 201);
+  const encoded = value.slice(value.indexOf(",") + 1);
+  if (Buffer.from(encoded, "base64").length > 450000) bad(413, "Image is too large");
+  return value;
+}
+
+async function adminProductImageUpload(req, s) {
+  const b = await readBody(req, 620000);
+  const id = clean(b.id, 80);
+  if (!/^[\w-]+$/.test(id)) bad(400, "Invalid product id");
+  const image = validateImageData(b.image);
+  const uploaded = await mutateProducts(s, async (products) => {
+    const product = products.find((entry) => entry.id === id);
+    if (!product) bad(404, "Product not found");
+    const entries = imageEntries(product);
+    if (entries.length >= 6) bad(400, "A maximum of 6 photos is allowed");
+    const used = new Set(entries.map((entry) => entry.n));
+    const n = Array.from({ length: 6 }, (_, index) => index).find((index) => !used.has(index));
+    const v = Date.now() + crypto.randomInt(0, 1000);
+    await s.set(`img:${id}:${n}`, image);
+    product.images = [...entries, { n, v }];
+    product.imageCount = product.images.length;
+    product.imageVer = product.images[0].v;
+    product.updatedAt = Date.now();
+    return { n, v, url: imageUrl(product, { n, v }) };
+  });
+  return J({ image: uploaded });
+}
+
+async function adminProductImageDelete(url, s) {
+  const id = clean(url.searchParams.get("id"), 80);
+  const n = int(url.searchParams.get("n"), 0, 5, -1);
+  if (!/^[\w-]+$/.test(id) || n < 0) bad(400, "Invalid product photo");
+  await mutateProducts(s, (products) => {
+    const product = products.find((entry) => entry.id === id);
+    if (!product) bad(404, "Product not found");
+    const entries = imageEntries(product);
+    if (!entries.some((entry) => entry.n === n)) bad(404, "Photo not found");
+    product.images = entries.filter((entry) => entry.n !== n);
+    product.imageCount = product.images.length;
+    product.imageVer = product.images[0]?.v || 0;
+    product.updatedAt = Date.now();
+  });
+  await s.delete(`img:${id}:${n}`);
+  if (n === 0) await s.delete(`img:${id}`);
+  return J({ deleted: true });
 }
 
 async function adminProductDelete(url, s) {
   const id = url.searchParams.get("id") || "";
-  const products = await getProducts(s);
-  const next = products.filter((p) => p.id !== id);
-  if (next.length === products.length) bad(404, "Product not found");
-  await s.setJSON("products", next);
+  await mutateProducts(s, (products) => {
+    const next = products.filter((p) => p.id !== id);
+    if (next.length === products.length) bad(404, "Product not found");
+    products.splice(0, products.length, ...next);
+  });
   if (/^[\w-]+$/.test(id)) {
     const storedImages = await s.list({ prefix: `img:${id}` }).then((r) => r.blobs.map((x) => x.key))
       .then((keys) => keys.filter((key) => key === `img:${id}` || key.startsWith(`img:${id}:`)));
@@ -482,6 +683,7 @@ async function adminSettingsSave(req, s) {
     deliveryCharge: int(b.deliveryCharge, 0, 5000, cur.deliveryCharge),
     freeThreshold: int(b.freeThreshold, 0, 100000, cur.freeThreshold),
     announcement: clean(b.announcement ?? cur.announcement, 160),
+    categories: b.categories === undefined ? cur.categories : normalizeCategories(b.categories),
   };
   await s.setJSON("settings", next);
   return J({ settings: next });
@@ -504,7 +706,7 @@ export default async (req) => {
 
     if (path === "/products" && m === "GET") {
       const products = (await getProducts(getRequestStore())).map(pubProduct).sort((a, b) => (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
-      return J({ products, categories: CATEGORIES });
+      return J({ products, categories: (await getSettings(getRequestStore())).categories });
     }
     if (path === "/settings" && m === "GET") {
       const st = await getSettings(getRequestStore());
@@ -525,9 +727,10 @@ export default async (req) => {
       let payload;
       try { payload = JSON.parse(raw); } catch { return J({ error: "Invalid JSON" }, 400); }
       if (payload.event === "payment.captured" || payload.event === "order.paid") {
-        const entity = payload.payload?.payment?.entity || payload.payload?.order?.entity || {};
-        const rid = entity.order_id || entity.id || "";
-        if (rid) await markPaidFromRazorpay(getRequestStore(), rid, entity.id || "");
+        const payment = payload.payload?.payment?.entity;
+        const razorpayOrder = payload.payload?.order?.entity;
+        const rid = payment?.order_id || razorpayOrder?.id || "";
+        if (rid) await markPaidFromRazorpay(getRequestStore(), rid, payment?.id || "");
       }
       return J({ received: true });
     }
@@ -538,9 +741,11 @@ export default async (req) => {
       if (path === "/admin/orders" && m === "GET") return await adminOrders(getRequestStore());
       if (path === "/admin/stats" && m === "GET") return await adminStats(getRequestStore());
       if (path === "/admin/order" && m === "POST") return await adminOrderUpdate(req, getRequestStore());
+      if (path === "/admin/product-image" && m === "POST") return await adminProductImageUpload(req, getRequestStore());
+      if (path === "/admin/product-image" && m === "DELETE") return await adminProductImageDelete(url, getRequestStore());
       if (path === "/admin/product" && m === "POST") return await adminProductSave(req, getRequestStore());
       if (path === "/admin/product" && m === "DELETE") return await adminProductDelete(url, getRequestStore());
-      if (path === "/admin/settings" && m === "GET") return J({ settings: await getSettings(getRequestStore()) });
+      if (path === "/admin/settings" && m === "GET") return J({ settings: { ...await getSettings(getRequestStore()), razorpayEnabled: rzpOn() } });
       if (path === "/admin/settings" && m === "POST") return await adminSettingsSave(req, getRequestStore());
     }
     return J({ error: "Not found" }, 404);

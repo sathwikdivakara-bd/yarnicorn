@@ -3,17 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>YARNICORN | Handmade Crochet Gifts</title>
-<meta name="description" content="YARNICORN: handmade crochet flowers, bouquets, plushies, keychains, bags and custom gifts, stitched with love in India.">
-<meta name="theme-color" content="#fff7f2">
+<title>YARNICORN | Handmade Crochet Gifts in India</title>
+<meta name="description" content="Discover handmade crochet bags, keychains, flowers, scarves and thoughtful gifts, stitched with love in India.">
+<meta name="theme-color" content="#fde9ee">
 <link rel="canonical" href="https://yarnicorn.in/">
-<meta property="og:type" content="website"><meta property="og:site_name" content="YARNICORN"><meta property="og:title" content="YARNICORN | Handmade Crochet Gifts"><meta property="og:description" content="Handmade crochet flowers, bouquets, plushies and gifts stitched with love."><meta property="og:url" content="https://yarnicorn.in/"><meta property="og:image" content="https://yarnicorn.in/favicon.svg">
-<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="YARNICORN | Handmade Crochet Gifts"><meta name="twitter:description" content="Handmade crochet gifts stitched with love in India.">
+<meta property="og:type" content="website"><meta property="og:site_name" content="YARNICORN"><meta property="og:title" content="YARNICORN | Handmade Crochet Gifts"><meta property="og:description" content="Handmade crochet bags, keychains, flowers and gifts stitched with care in India."><meta property="og:url" content="https://yarnicorn.in/"><meta property="og:image" content="https://yarnicorn.in/favicon.svg">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="YARNICORN | Handmade Crochet Gifts"><meta name="twitter:description" content="Handmade crochet gifts stitched with love in India."><meta name="twitter:image" content="https://yarnicorn.in/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🧶%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <script type="application/ld+json" id="storeSchema"></script>
 <script type="application/ld+json" id="productSchema"></script>
 </head>
@@ -22,15 +22,11 @@
 <header class="site-header">
   <a class="logo" href="#top"><span aria-hidden="true">✿</span> YARNICORN</a>
   <button class="icon-btn mobile-menu" id="menuBtn" aria-label="Open menu" aria-expanded="false">☰</button>
-  <nav class="nav" id="nav" aria-label="Main">
-    <a href="#categories" data-nav-cat="flowers">Flowers</a><a href="#categories" data-nav-cat="bouquets">Bouquets</a>
-    <a href="#categories" data-nav-cat="plushies">Plushies</a><a href="#categories" data-nav-cat="keychains">Keychains</a>
-    <a href="#categories" data-nav-cat="bags">Bags</a><a href="#categories" data-nav-cat="accessories">Accessories</a>
-    <a href="#categories" data-nav-cat="custom gifts">Custom Gifts</a>
-  </nav>
+  <nav class="nav" id="nav" aria-label="Main"></nav>
   <div class="head-actions">
     <button class="icon-btn" id="searchBtn" aria-label="Search products" title="Search">⌕</button>
     <button class="icon-btn" id="themeBtn" aria-label="Toggle dark mode" title="Toggle dark mode">🌙</button>
+    <button class="icon-btn wishlist-btn" id="wishlistBtn" aria-label="Open wishlist">♡ <span class="count" id="wishlistCount" aria-live="polite">0</span></button>
     <button class="cart-btn" id="cartBtn" aria-label="Open cart">🛍️ <span class="cart-label">Cart</span> <span class="count" id="cartCount" aria-live="polite">0</span></button>
   </div>
   <div class="header-search" id="headerSearch" hidden><label for="siteSearch" class="muted">Search</label><input id="siteSearch" type="search" placeholder="Search YARNICORN…"></div>
@@ -40,11 +36,11 @@
   <section class="hero">
     <div class="hero-text">
       <p class="hero-kicker">Small-batch crochet · Made by hand in India</p>
-      <h1>Little loops.<br>Lots of love.</h1>
-      <p class="hero-sub">Handmade flowers, huggable plushies and thoughtful gifts, stitched one loop at a time.</p>
+      <h1>Handmade with Love,<br>Stitched for You.</h1>
+      <p class="hero-sub">Thoughtful crochet pieces, made slowly by hand and finished just for you.</p>
       <div class="hero-actions">
-        <a class="btn primary big" href="#shop">Explore the shop</a>
-        <a class="btn ghost big" id="customWa" href="https://wa.me/919035656708?text=Hi%20YARNICORN%2C%20I%27d%20like%20to%20place%20a%20custom%20order." target="_blank" rel="noopener">Create a custom gift</a>
+        <a class="btn primary big" href="#shop">Shop Now</a>
+        <a class="btn ghost big" id="customWa" href="https://wa.me/919108186610?text=Hi%20YARNICORN%2C%20I%27d%20like%20to%20place%20a%20custom%20order." target="_blank" rel="noopener">Custom order on WhatsApp</a>
       </div>
     </div>
     <div class="hero-art" aria-hidden="true">
@@ -56,12 +52,12 @@
 
   <section id="categories" class="section"><h2 class="section-title">Shop by category</h2><div class="category-grid" id="categoryGrid"></div></section>
   <section id="collections" class="section"><h2 class="section-title">Featured collections</h2><div id="collectionBlocks"></div></section>
-  <section id="why" class="section tint"><h2 class="section-title">Why YARNICORN</h2><div class="love-cards"><article class="stitched"><span>🚚</span><h3>Delivery across India</h3><p>Carefully packed and shipped to homes across the country.</p></article><article class="stitched"><span>🧶</span><h3>Handpicked soft yarns</h3><p>Soft, skin-friendly yarn chosen for comfort and lasting colour.</p></article><article class="stitched"><span>✓</span><h3>Quality checked by the maker</h3><p>Every finished piece is inspected before it leaves the studio.</p></article><article class="stitched"><span>🎨</span><h3>Custom colours on request</h3><p>Tell us your palette and we will make it personal.</p></article></div></section>
   <section id="shop" class="section">
     <h2 class="section-title">The Shop</h2>
     <div class="shop-tools"><div class="chips" id="chips" role="tablist" aria-label="Categories"></div><div class="tools-row"><label class="sr-only" for="shopSearch">Search the shop</label><input id="shopSearch" type="search" placeholder="Search pieces…"><label class="sr-only" for="sortSelect">Sort products</label><select id="sortSelect"><option value="newest">Newest</option><option value="price-low">Price low to high</option><option value="price-high">Price high to low</option><option value="name">Name A-Z</option></select></div></div>
     <div class="grid" id="grid" aria-live="polite"></div>
   </section>
+  <section id="why" class="section tint"><h2 class="section-title">Why YARNICORN</h2><div class="love-cards"><article class="stitched"><span>🚚</span><h3>Delivery across India</h3><p>Carefully packed and shipped to homes across the country.</p></article><article class="stitched"><span>🧶</span><h3>Handpicked soft yarns</h3><p>Soft, skin-friendly yarn chosen for comfort and lasting colour.</p></article><article class="stitched"><span>✓</span><h3>Quality checked by the maker</h3><p>Every finished piece is inspected before it leaves the studio.</p></article><article class="stitched"><span>🎨</span><h3>Custom colours on request</h3><p>Tell us your palette and we will make it personal.</p></article></div></section>
 
   <section id="love" class="section tint">
     <h2 class="section-title">Made with love</h2>
@@ -72,15 +68,6 @@
     </div>
   </section>
 
-  <section id="how-made" class="section">
-    <h2 class="section-title">From yarn to keepsake</h2>
-    <p class="section-intro">Every YARNICORN piece is made to order and checked by hand before it begins its journey to you.</p>
-    <div class="making-steps">
-      <article class="stitched"><span aria-hidden="true">🎨</span><h3>Choose your colours</h3><p>Pick an available shade or message us about a custom colour or gift idea.</p></article>
-      <article class="stitched"><span aria-hidden="true">🧶</span><h3>Stitched by hand</h3><p>Your piece is crocheted loop by loop, with care given to every detail.</p></article>
-      <article class="stitched"><span aria-hidden="true">📦</span><h3>Checked and packed</h3><p>We inspect each finished order and pack it carefully for delivery.</p></article>
-    </div>
-  </section>
 
   <section id="about" class="section">
     <h2 class="section-title">About us</h2>
@@ -90,10 +77,12 @@
     </div>
   </section>
 
+  <section id="community" class="section"><div class="community stitched"><p class="muted">YARNICORN updates</p><h2>Be the first to know about new pieces</h2><a class="btn primary" id="updatesWa" href="https://wa.me/919108186610?text=Hi%20YARNICORN%2C%20please%20add%20me%20to%20updates" target="_blank" rel="noopener">Join WhatsApp updates</a></div></section>
+
   <section id="contact" class="section tint">
     <h2 class="section-title">Contact us</h2>
     <div class="contact-row">
-      <a class="btn wa" id="waBtn" target="_blank" rel="noopener" href="https://wa.me/919035656708">💬 Chat on WhatsApp</a>
+      <a class="btn wa" id="waBtn" target="_blank" rel="noopener" href="https://wa.me/919108186610">💬 Chat on WhatsApp</a>
       <a class="btn ghost" id="igBtn" target="_blank" rel="noopener" href="https://instagram.com/yarnicorn">📸 Instagram</a>
       <a class="btn ghost" id="mailBtn" href="mailto:hello@yarnicorn.in">✉️ <span id="mailText">hello@yarnicorn.in</span></a>
     </div>
@@ -128,10 +117,9 @@
   </section>
 </main>
 
-<section id="community" class="section"><div class="community stitched"><p class="muted">YARNICORN updates</p><h2>Be the first to know about new pieces</h2><a class="btn primary" id="updatesWa" href="https://wa.me/919035656708?text=Hi%20YARNICORN%2C%20please%20add%20me%20to%20updates." target="_blank" rel="noopener">Join WhatsApp updates</a></div></section>
-<footer class="footer"><div class="footer-grid"><div><strong class="logo">🧶 YARNICORN</strong><p>Handmade crochet gifts, stitched with care in India.</p></div><div><h3>Shop</h3><a href="#categories" data-nav-cat="flowers">Flowers</a><a href="#categories" data-nav-cat="bouquets">Bouquets</a><a href="#categories" data-nav-cat="plushies">Plushies</a></div><div><h3>Help</h3><a href="#contact">FAQ</a><a href="#contact">Policies</a><a href="#contact">Track order</a></div><div><h3>Contact</h3><a id="footerWa" href="https://wa.me/919035656708">WhatsApp</a><a id="footerIg" href="https://instagram.com/yarnicorn">Instagram</a><a id="footerMail" href="mailto:hello@yarnicorn.in">Email</a></div></div><p>© <span id="year"></span> YARNICORN · Handmade with love in India</p></footer>
+<footer class="footer"><div class="footer-grid"><div><strong class="logo">🧶 YARNICORN</strong><p>Small-batch crochet keepsakes, lovingly stitched by hand.</p></div><div><h3>Shop</h3><div id="footerCategories"></div></div><div><h3>Help</h3><a href="#contact">FAQ</a><a href="#contact">Policies</a><a href="#contact">Track order</a></div><div><h3>Contact</h3><a id="footerWa" href="https://wa.me/919108186610">WhatsApp</a><a id="footerIg" href="https://instagram.com/yarnicorn">Instagram</a><a id="footerMail" href="mailto:hello@yarnicorn.in">Email</a></div></div><p>© <span id="year"></span> YARNICORN · Handmade with love in India</p></footer>
 
-<a class="wa-float" id="waFloat" target="_blank" rel="noopener" href="https://wa.me/919035656708" aria-label="Chat on WhatsApp">💬</a>
+<a class="wa-float" id="waFloat" target="_blank" rel="noopener" href="https://wa.me/919108186610" aria-label="Chat on WhatsApp">💬</a>
 <div class="mobile-cart-bar" id="mobileCartBar" hidden>
   <button type="button" class="btn primary" id="mobileCartBtn"><span id="mobileCartLabel">View cart</span><span id="mobileCartTotal"></span></button>
 </div>

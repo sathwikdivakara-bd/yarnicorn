@@ -6,11 +6,10 @@
   "description": "YARNICORN handmade crochet shop",
   "scripts": {
     "dev": "netlify dev",
-    "check": "node --check api/index.mjs && node --check netlify/functions/api.mjs && node --check public/app.js && node --check public/admin.js"
+    "check": "node --check netlify/functions/api.mjs && node --check public/app.js && node --check public/admin.js"
   },
   "dependencies": {
-    "@netlify/blobs": "^8.1.0",
-    "@vercel/blob": "^2.9.0"
+    "@netlify/blobs": "^8.1.0"
   },
   "overrides": {
     "zod": "^4.6.7"

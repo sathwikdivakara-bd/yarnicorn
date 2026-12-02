@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>YARNICORN Admin</title>
-<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 <style>
   .wrap { max-width: 1300px; margin: 0 auto; padding: 1rem; }
@@ -13,9 +13,9 @@
   .login input { margin: .8rem 0; }
   .bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: 1rem; }
   .bar .sp { margin-left: auto; }
-  .tab { border: 1px solid var(--stitch); background: var(--card); color: var(--ink); border-radius: 999px; padding: .45rem 1.1rem; font: 700 .95rem "DM Sans", sans-serif; cursor: pointer; }
-  .tab.on { background: var(--pink); border-style: solid; border-color: var(--pink); color: #3b2428; }
-  .badge { background: var(--danger); color: #fff; border-radius: 999px; padding: 0 .5rem; font-size: .8rem; margin-left: .3rem; }
+  .tab { border: 1px solid var(--stitch); background: var(--card); color: var(--ink); border-radius: 999px; padding: .45rem 1.1rem; font: 800 .95rem "Nunito", sans-serif; cursor: pointer; }
+  .tab.on { background: var(--accent); border-style: solid; border-color: var(--accent); color: var(--on-accent); }
+  .badge { background: var(--danger); color: var(--bg); border-radius: 999px; padding: 0 .5rem; font-size: .8rem; margin-left: .3rem; }
   .scroll { overflow-x: auto; border: 2px dashed var(--stitch); border-radius: 16px; background: var(--card); }
   table { border-collapse: collapse; width: 100%; font-size: .88rem; }
   th, td { padding: .6rem .7rem; text-align: left; vertical-align: top; border-bottom: 1px dashed var(--stitch); }
@@ -29,10 +29,10 @@
   .thumb-s { width: 52px; height: 52px; border-radius: 10px; object-fit: cover; background: var(--peach); display: grid; place-items: center; font-size: 1.6rem; overflow: hidden; }
   .thumb-s img { width: 100%; height: 100%; object-fit: cover; }
   .preview { max-width: 140px; border-radius: 12px; margin-top: .4rem; }
-  .ok { color: var(--ok); font-weight: 700; } .error { color: var(--danger); font-weight: 700; }
+  .ok { color: var(--ok); font-weight: 800; } .error { color: var(--danger); font-weight: 800; }
   [hidden] { display: none !important; }
-  .stats-strip { display:grid;grid-template-columns:repeat(5,1fr);gap:.7rem;margin-bottom:.8rem }.stats-strip div{background:var(--card);border:2px dashed var(--stitch);border-radius:14px;padding:.7rem;color:var(--muted)}.stats-strip strong{display:block;color:var(--ink);font-size:1.25rem}.order-tools{display:grid;grid-template-columns:minmax(180px,1fr) 140px 140px auto auto;gap:.5rem;align-items:center;margin-bottom:.7rem}.order-tools label{font-size:.82rem}.attention{background:var(--danger);color:#fff;border-radius:999px;padding:.15rem .5rem;font-size:.75rem;font-weight:800}.wa{background:#25d366!important;color:#0b3d1e!important}
-  @media(max-width:768px){.stats-strip{grid-template-columns:repeat(2,1fr)}.order-tools{grid-template-columns:1fr 1fr}.order-tools input,.order-tools label{grid-column:1/-1}.scroll table,.scroll thead,.scroll tbody,.scroll tr,.scroll td{display:block;width:100%}.scroll thead{display:none}.scroll tr{border:2px dashed var(--stitch);border-radius:14px;margin:.7rem;padding:.4rem}.scroll td{border:0;min-width:0!important}.scroll td::before{content:attr(data-label)}}
+  .stats-strip { display:grid;grid-template-columns:repeat(5,1fr);gap:.7rem;margin-bottom:.8rem }.stats-strip div{background:var(--card);border:2px dashed var(--stitch);border-radius:14px;padding:.7rem;color:var(--muted)}.stats-strip strong{display:block;color:var(--ink);font-size:1.25rem}.order-tools{display:grid;grid-template-columns:minmax(180px,1fr) 140px 140px auto auto;gap:.5rem;align-items:center;margin-bottom:.7rem}.order-tools label{font-size:.82rem}.attention{background:var(--danger-bg);color:var(--danger);border:1px solid var(--danger);border-radius:999px;padding:.15rem .5rem;font-size:.75rem;font-weight:800}.wa{background:#25d366!important;color:#0b3d1e!important}.low-stock{color:var(--warning);font-weight:800}.out-stock{color:var(--danger);font-weight:800}.category-help{font-size:.9rem;color:var(--muted);max-width:65ch}.photo-drop{border:2px dashed var(--stitch);border-radius:14px;padding:.8rem;text-align:center;background:var(--bg2)}.photo-drop.dragover{outline:3px solid var(--accent)}.photo-card{display:grid;grid-template-columns:76px minmax(0,1fr);gap:.5rem;align-items:center;border:1px dashed var(--stitch);border-radius:12px;padding:.45rem;margin-top:.5rem}.photo-card img{width:76px;height:76px;object-fit:cover;border-radius:8px}.photo-actions{display:flex;flex-wrap:wrap;gap:.3rem}.option-group{border:1px dashed var(--stitch);border-radius:12px;padding:.7rem;margin:.5rem 0}.option-value{display:grid;grid-template-columns:minmax(0,1fr) 110px auto;gap:.4rem;margin:.35rem 0}.category-row{display:grid;grid-template-columns:minmax(0,1fr) 180px auto;gap:.5rem;align-items:center;margin:.45rem 0}.category-row code{color:var(--muted)}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+  @media(max-width:768px){.stats-strip{grid-template-columns:repeat(2,1fr)}.order-tools{grid-template-columns:1fr 1fr}.order-tools input,.order-tools label{grid-column:1/-1}.scroll table,.scroll thead,.scroll tbody,.scroll tr,.scroll td{display:block;width:100%}.scroll thead{display:none}.scroll tr{border:2px dashed var(--stitch);border-radius:14px;margin:.7rem 0;padding:.4rem}.scroll td{border:0;min-width:0!important;display:grid;grid-template-columns:95px minmax(0,1fr);gap:.5rem}.scroll td::before{content:attr(data-label);font-weight:800;color:var(--head)}.option-value{grid-template-columns:1fr 95px auto}.category-row{grid-template-columns:1fr 70px auto}.bar h1{width:100%}}
 </style>
 </head>
 <body>
@@ -55,13 +55,14 @@
       <button class="tab on" data-tab="orders">Orders <span class="badge" id="unpaid" hidden>0</span></button>
       <button class="tab" data-tab="products">Products</button>
       <button class="tab" data-tab="settings">Settings</button>
+      <button class="tab" id="adminTheme" type="button" aria-label="Toggle dark mode">🌙 Theme</button>
       <a class="btn ghost small" href="/" target="_blank" rel="noopener">View shop</a>
       <button class="btn ghost small" id="logout">Log out</button>
     </div>
 
     <div id="tab-orders">
       <div class="stats-strip" id="statsStrip" aria-live="polite"><div>Orders<strong id="statOrders">—</strong></div><div>Unpaid<strong id="statUnpaid">—</strong></div><div>Paid revenue<strong id="statRevenue">—</strong></div><div>Today<strong id="statToday">—</strong></div><div>Low stock<strong id="statLow">—</strong></div></div>
-      <div class="order-tools"><input id="orderSearch" type="search" placeholder="Search order, name or phone"><select id="paymentFilter"><option value="">All payments</option><option>Pending</option><option>Paid</option><option>Failed</option><option>Refunded</option></select><select id="orderFilter"><option value="">All statuses</option><option>Placed</option><option>Preparing</option><option>Shipped</option><option>Delivered</option><option>Cancelled</option></select><label><input id="hidePending" type="checkbox"> Hide pending Razorpay</label><button class="btn ghost small" id="exportCsv">Export CSV</button></div>
+      <div class="order-tools"><input id="orderSearch" type="search" placeholder="Search order, name or phone" aria-label="Search order, customer name or phone"><select id="paymentFilter" aria-label="Filter by payment status"><option value="">All payments</option><option>Pending</option><option>Paid</option><option>Failed</option><option>Refunded</option></select><select id="orderFilter" aria-label="Filter by order status"><option value="">All statuses</option><option>Placed</option><option>Preparing</option><option>Shipped</option><option>Delivered</option><option>Cancelled</option></select><label><input id="hidePending" type="checkbox"> Hide Pending Razorpay older than 24 h</label><button class="btn ghost small" type="button" id="exportCsv">Export CSV</button></div>
       <p class="muted" id="ordersInfo">Loading orders…</p>
       <div class="scroll" id="ordersWrap"></div>
     </div>
@@ -75,13 +76,12 @@
           <div><label for="p_price">Price (₹)</label><input id="p_price" type="number" min="1" step="1" required></div>
           <div><label for="p_stock">Stock</label><input id="p_stock" type="number" min="0" step="1" required></div>
           <div><label for="p_category">Category</label><select id="p_category"></select></div>
-          <div><label for="p_colors">Colours (comma separated)</label><input id="p_colors" placeholder="Pink, Cream, Sage"></div>
           <div><label for="p_tag">Tag (optional)</label><input id="p_tag" maxlength="24" placeholder="New, Bestseller"></div>
           <div><label><input id="p_featured" type="checkbox" style="width:auto"> Featured collection</label></div>
+          <div><label><input id="p_allowNote" type="checkbox" style="width:auto"> Allow a personalisation note</label></div>
           <div><label for="p_emoji">Emoji</label><input id="p_emoji" maxlength="8" placeholder="🌸"></div>
-          <div><label for="p_photo">Photos (up to 3, resized to 700px)</label><input id="p_photo" type="file" accept="image/*" multiple>
-            <div id="p_previews" class="photo-previews" aria-live="polite"></div>
-            <label id="p_rmWrap" hidden style="font-weight:600"><input type="checkbox" id="p_rm" style="width:auto"> Remove current photos</label></div>
+          <div class="full"><label for="p_photo">Photos (up to 6, resized to 700px)</label><div class="photo-drop" id="p_dropZone"><input id="p_photo" type="file" accept="image/*" multiple><p class="muted">Choose photos or drag and drop them here.</p></div><div id="p_previews" class="photo-previews" aria-live="polite"></div><p id="photoProgress" class="muted" role="status"></p></div>
+          <div class="full"><h4>Product options</h4><div id="optionsEditor"></div><button class="btn ghost small" type="button" id="addOptionGroup">Add option group</button></div>
           <div><label for="p_materials">Materials (optional)</label><input id="p_materials" maxlength="160" placeholder="Cotton yarn, polyester filling"></div>
           <div><label for="p_dimensions">Size / dimensions (optional)</label><input id="p_dimensions" maxlength="100" placeholder="Approx. 18 cm tall"></div>
           <div class="full"><label for="p_desc">Description</label><textarea id="p_desc" rows="3" maxlength="600"></textarea></div>
@@ -105,6 +105,7 @@
           <div class="full"><label for="s_announcement">Announcement override (optional)</label><input id="s_announcement" maxlength="160" placeholder="Free delivery above ₹999 · Made to order..."></div>
           <div class="full"><strong>Razorpay:</strong> <span id="rzStatus">Checking…</span></div>
         </div>
+        <div class="panel"><h4>Categories</h4><p class="category-help">Manage the categories shown in the shop. Spider-Man is a trademarked character. Check licensing rules before selling licensed character merchandise. (Spider-Man is a Marvel/Disney trademark.)</p><div id="categoryEditor"></div><div class="row"><input id="newCategoryName" maxlength="48" placeholder="New category name" aria-label="New category name"><button class="btn ghost small" type="button" id="addCategory">Add category</button></div></div>
         <p id="sMsg" role="status"></p>
         <button class="btn primary" type="submit">Save settings</button>
       </form>
