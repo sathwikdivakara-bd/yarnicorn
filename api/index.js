@@ -3,6 +3,7 @@ import { VercelBlobStore } from "../lib/vercel-blob-store.mjs";
 
 const handleApi = createApiHandler(() => new VercelBlobStore());
 const hasBlobCredentials = () => !!process.env.BLOB_READ_WRITE_TOKEN
+  || !!process.env.ADMIN_READ_WRITE_TOKEN
   || !!(process.env.BLOB_STORE_ID && process.env.VERCEL_OIDC_TOKEN);
 
 export default {

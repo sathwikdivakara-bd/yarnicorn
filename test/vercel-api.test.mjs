@@ -59,9 +59,11 @@ test("shared API dispatches Vercel rewrite routes to login and products", async 
 
 test("Vercel entrypoint explains when Blob storage is not connected", async () => {
   const previousToken = process.env.BLOB_READ_WRITE_TOKEN;
+  const previousAdminToken = process.env.ADMIN_READ_WRITE_TOKEN;
   const previousStoreId = process.env.BLOB_STORE_ID;
   const previousOidcToken = process.env.VERCEL_OIDC_TOKEN;
   delete process.env.BLOB_READ_WRITE_TOKEN;
+  delete process.env.ADMIN_READ_WRITE_TOKEN;
   delete process.env.BLOB_STORE_ID;
   delete process.env.VERCEL_OIDC_TOKEN;
 
@@ -74,6 +76,8 @@ test("Vercel entrypoint explains when Blob storage is not connected", async () =
   } finally {
     if (previousToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
     else process.env.BLOB_READ_WRITE_TOKEN = previousToken;
+    if (previousAdminToken === undefined) delete process.env.ADMIN_READ_WRITE_TOKEN;
+    else process.env.ADMIN_READ_WRITE_TOKEN = previousAdminToken;
     if (previousStoreId === undefined) delete process.env.BLOB_STORE_ID;
     else process.env.BLOB_STORE_ID = previousStoreId;
     if (previousOidcToken === undefined) delete process.env.VERCEL_OIDC_TOKEN;
