@@ -164,15 +164,26 @@ async function writeProducts(s, products, etag) {
 }
 async function mutateProducts(s, update, message = "Products changed during this update. Please try again.") {
   return withLock("products", async () => {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const conditionalWrites = typeof s.compareAndSetJSON === "function";
+    // Vercel Blob provides the authoritative conditional write; Netlify falls back to a read/compare.
+    for (let attempt = 0; attempt < 8; attempt++) {
       const snapshot = await readProductsVersioned(s);
       const products = snapshot.products || seedProducts();
       const result = await update(products);
-      const latest = await readProductsVersioned(s);
-      if (latest.etag !== snapshot.etag) continue;
-      if (!await writeProducts(s, products, snapshot.etag)) continue;
+      if (!conditionalWrites) {
+        const latest = await readProductsVersioned(s);
+        if (latest.etag !== snapshot.etag) {
+          await sleep(10 * (attempt + 1) + crypto.randomInt(0, 20));
+          continue;
+        }
+      }
+      if (!await writeProducts(s, products, snapshot.etag)) {
+        await sleep(10 * (attempt + 1) + crypto.randomInt(0, 20));
+        continue;
+      }
       const saved = await readProductsVersioned(s);
       if (saved.products && JSON.stringify(saved.products) === JSON.stringify(products)) return result;
+      await sleep(10 * (attempt + 1) + crypto.randomInt(0, 20));
     }
     bad(409, message);
   });
