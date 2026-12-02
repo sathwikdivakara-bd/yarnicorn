@@ -154,8 +154,13 @@ async function readProductsVersioned(s) {
     etag: crypto.createHash("sha256").update(serialized).digest("hex"),
   };
 }
-async function writeProducts(s, products) {
-  await s.setJSON("products", { revision: crypto.randomBytes(12).toString("hex"), products });
+async function writeProducts(s, products, etag) {
+  const value = { revision: crypto.randomBytes(12).toString("hex"), products };
+  if (typeof s.compareAndSetJSON === "function") {
+    return s.compareAndSetJSON("products", etag, value);
+  }
+  await s.setJSON("products", value);
+  return true;
 }
 async function mutateProducts(s, update, message = "Products changed during this update. Please try again.") {
   return withLock("products", async () => {
@@ -165,7 +170,7 @@ async function mutateProducts(s, update, message = "Products changed during this
       const result = await update(products);
       const latest = await readProductsVersioned(s);
       if (latest.etag !== snapshot.etag) continue;
-      await writeProducts(s, products);
+      if (!await writeProducts(s, products, snapshot.etag)) continue;
       const saved = await readProductsVersioned(s);
       if (saved.products && JSON.stringify(saved.products) === JSON.stringify(products)) return result;
     }
@@ -694,68 +699,72 @@ async function adminSettingsSave(req, s) {
 }
 
 /* ---------- router ---------- */
-export default async (req) => {
-  try {
-    const url = new URL(req.url);
-    const routedPath = url.searchParams.get("_route");
-    if (routedPath !== null) url.searchParams.delete("_route");
-    const path = (routedPath === null ? url.pathname.replace(/^\/api/, "") : `/${routedPath}`)
-      .replace(/\/+$/, "") || "/";
-    const m = req.method;
-    let requestStore;
-    const getRequestStore = () => {
-      if (!requestStore) requestStore = store();
-      return requestStore;
-    };
+export function createApiHandler(storeFactory = store) {
+  return async (req) => {
+    try {
+      const url = new URL(req.url);
+      const routedPath = url.searchParams.get("_route");
+      if (routedPath !== null) url.searchParams.delete("_route");
+      const path = (routedPath === null ? url.pathname.replace(/^\/api/, "") : `/${routedPath}`)
+        .replace(/\/+$/, "") || "/";
+      const m = req.method;
+      let requestStore;
+      const getRequestStore = () => {
+        if (!requestStore) requestStore = storeFactory();
+        return requestStore;
+      };
 
-    if (path === "/products" && m === "GET") {
-      const products = (await getProducts(getRequestStore())).map(pubProduct).sort((a, b) => (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
-      return J({ products, categories: (await getSettings(getRequestStore())).categories });
-    }
-    if (path === "/settings" && m === "GET") {
-      const st = await getSettings(getRequestStore());
-      return J({ settings: { ...st, razorpayEnabled: rzpOn() } });
-    }
-    if (path === "/pincode" && m === "GET") return await lookupPincode(req, url, getRequestStore());
-    if (path === "/image" && m === "GET") return await image(url, getRequestStore());
-    if (path === "/order" && m === "POST") return await placeOrder(req, getRequestStore());
-    if (path === "/verify" && m === "POST") return await verifyPayment(req, getRequestStore());
-    if (path === "/track" && m === "GET") return await track(req, url, getRequestStore());
-    if (path === "/razorpay-webhook" && m === "POST") {
-      if (!env("RAZORPAY_WEBHOOK_SECRET")) return J({ error: "Webhook is not configured" }, 500);
-      const raw = await req.text();
-      if (raw.length > 100000) return J({ error: "Payload too large" }, 413);
-      const signature = req.headers.get("x-razorpay-signature") || "";
-      const expected = crypto.createHmac("sha256", env("RAZORPAY_WEBHOOK_SECRET")).update(raw).digest("hex");
-      if (!safeEq(expected, signature)) return J({ error: "Invalid webhook signature" }, 400);
-      let payload;
-      try { payload = JSON.parse(raw); } catch { return J({ error: "Invalid JSON" }, 400); }
-      if (payload.event === "payment.captured" || payload.event === "order.paid") {
-        const payment = payload.payload?.payment?.entity;
-        const razorpayOrder = payload.payload?.order?.entity;
-        const rid = payment?.order_id || razorpayOrder?.id || "";
-        if (rid) await markPaidFromRazorpay(getRequestStore(), rid, payment?.id || "");
+      if (path === "/products" && m === "GET") {
+        const products = (await getProducts(getRequestStore())).map(pubProduct).sort((a, b) => (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
+        return J({ products, categories: (await getSettings(getRequestStore())).categories });
       }
-      return J({ received: true });
-    }
-    if (path === "/admin/login" && m === "POST") return await adminLogin(req, getRequestStore());
+      if (path === "/settings" && m === "GET") {
+        const st = await getSettings(getRequestStore());
+        return J({ settings: { ...st, razorpayEnabled: rzpOn() } });
+      }
+      if (path === "/pincode" && m === "GET") return await lookupPincode(req, url, getRequestStore());
+      if (path === "/image" && m === "GET") return await image(url, getRequestStore());
+      if (path === "/order" && m === "POST") return await placeOrder(req, getRequestStore());
+      if (path === "/verify" && m === "POST") return await verifyPayment(req, getRequestStore());
+      if (path === "/track" && m === "GET") return await track(req, url, getRequestStore());
+      if (path === "/razorpay-webhook" && m === "POST") {
+        if (!env("RAZORPAY_WEBHOOK_SECRET")) return J({ error: "Webhook is not configured" }, 500);
+        const raw = await req.text();
+        if (raw.length > 100000) return J({ error: "Payload too large" }, 413);
+        const signature = req.headers.get("x-razorpay-signature") || "";
+        const expected = crypto.createHmac("sha256", env("RAZORPAY_WEBHOOK_SECRET")).update(raw).digest("hex");
+        if (!safeEq(expected, signature)) return J({ error: "Invalid webhook signature" }, 400);
+        let payload;
+        try { payload = JSON.parse(raw); } catch { return J({ error: "Invalid JSON" }, 400); }
+        if (payload.event === "payment.captured" || payload.event === "order.paid") {
+          const payment = payload.payload?.payment?.entity;
+          const razorpayOrder = payload.payload?.order?.entity;
+          const rid = payment?.order_id || razorpayOrder?.id || "";
+          if (rid) await markPaidFromRazorpay(getRequestStore(), rid, payment?.id || "");
+        }
+        return J({ received: true });
+      }
+      if (path === "/admin/login" && m === "POST") return await adminLogin(req, getRequestStore());
 
-    if (path.startsWith("/admin/")) {
-      requireAdmin(req);
-      if (path === "/admin/orders" && m === "GET") return await adminOrders(getRequestStore());
-      if (path === "/admin/stats" && m === "GET") return await adminStats(getRequestStore());
-      if (path === "/admin/order" && m === "POST") return await adminOrderUpdate(req, getRequestStore());
-      if (path === "/admin/product-image" && m === "POST") return await adminProductImageUpload(req, getRequestStore());
-      if (path === "/admin/product-image" && m === "DELETE") return await adminProductImageDelete(url, getRequestStore());
-      if (path === "/admin/product" && m === "POST") return await adminProductSave(req, getRequestStore());
-      if (path === "/admin/product" && m === "DELETE") return await adminProductDelete(url, getRequestStore());
-      if (path === "/admin/settings" && m === "GET") return J({ settings: { ...await getSettings(getRequestStore()), razorpayEnabled: rzpOn() } });
-      if (path === "/admin/settings" && m === "POST") return await adminSettingsSave(req, getRequestStore());
+      if (path.startsWith("/admin/")) {
+        requireAdmin(req);
+        if (path === "/admin/orders" && m === "GET") return await adminOrders(getRequestStore());
+        if (path === "/admin/stats" && m === "GET") return await adminStats(getRequestStore());
+        if (path === "/admin/order" && m === "POST") return await adminOrderUpdate(req, getRequestStore());
+        if (path === "/admin/product-image" && m === "POST") return await adminProductImageUpload(req, getRequestStore());
+        if (path === "/admin/product-image" && m === "DELETE") return await adminProductImageDelete(url, getRequestStore());
+        if (path === "/admin/product" && m === "POST") return await adminProductSave(req, getRequestStore());
+        if (path === "/admin/product" && m === "DELETE") return await adminProductDelete(url, getRequestStore());
+        if (path === "/admin/settings" && m === "GET") return J({ settings: { ...await getSettings(getRequestStore()), razorpayEnabled: rzpOn() } });
+        if (path === "/admin/settings" && m === "POST") return await adminSettingsSave(req, getRequestStore());
+      }
+      return J({ error: "Not found" }, 404);
+    } catch (e) {
+      if (e instanceof HttpError) return J({ error: e.message }, e.status);
+      console.error(e);
+      return J({ error: "Something went wrong. Please try again." }, 500);
     }
-    return J({ error: "Not found" }, 404);
-  } catch (e) {
-    if (e instanceof HttpError) return J({ error: e.message }, e.status);
-    console.error(e);
-    return J({ error: "Something went wrong. Please try again." }, 500);
-  }
-};
+  };
+}
+
+export default createApiHandler();
