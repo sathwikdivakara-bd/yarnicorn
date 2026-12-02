@@ -108,6 +108,10 @@ function requireAdmin(req) {
 /* ---------- data ---------- */
 async function getSettings(s) {
   const saved = (await s.get("settings", { type: "json" })) || {};
+  if (saved.whatsapp === "919108186610") {
+    saved.whatsapp = DEF_SETTINGS.whatsapp;
+    await s.setJSON("settings", saved);
+  }
   const categories = normalizeCategories(saved.categories, false);
   return { ...DEF_SETTINGS, ...saved, categories };
 }
