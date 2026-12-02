@@ -181,6 +181,7 @@ async function mutateProducts(s, update, message = "Products changed during this
         await sleep(10 * (attempt + 1) + crypto.randomInt(0, 20));
         continue;
       }
+      if (conditionalWrites) return result;
       const saved = await readProductsVersioned(s);
       if (saved.products && JSON.stringify(saved.products) === JSON.stringify(products)) return result;
       await sleep(10 * (attempt + 1) + crypto.randomInt(0, 20));

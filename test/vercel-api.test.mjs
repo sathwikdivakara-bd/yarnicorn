@@ -28,6 +28,37 @@ class MemoryStore {
   }
 }
 
+class StaleProductsReadStore extends MemoryStore {
+  constructor() {
+    super();
+    this.staleProducts = JSON.stringify({
+      revision: "initial",
+      products: [{
+        id: "p_existing", name: "Existing", price: 100, stock: 5, category: "bags",
+        colors: ["Cream"], images: [], imageVer: 0,
+      }],
+    });
+    this.values.set("products", this.staleProducts);
+  }
+
+  async getWithMetadata(key) {
+    if (key === "products") {
+      return {
+        data: JSON.parse(this.staleProducts),
+        etag: createHash("sha256").update(this.staleProducts).digest("hex"),
+      };
+    }
+    return super.getWithMetadata(key);
+  }
+
+  async compareAndSetJSON(key, etag, value) {
+    const current = this.values.get(key);
+    if (key !== "products" || !current || etag !== createHash("sha256").update(current).digest("hex")) return false;
+    this.values.set(key, JSON.stringify(value));
+    return true;
+  }
+}
+
 test("shared API dispatches Vercel rewrite routes to login and products", async () => {
   const previousPassword = process.env.ADMIN_PASSWORD;
   const previousSecret = process.env.TOKEN_SECRET;
@@ -49,6 +80,36 @@ test("shared API dispatches Vercel rewrite routes to login and products", async 
     assert.equal(products.status, 200);
     assert.equal(data.products.length, 3);
     assert.ok(data.categories.length > 0);
+  } finally {
+    if (previousPassword === undefined) delete process.env.ADMIN_PASSWORD;
+    else process.env.ADMIN_PASSWORD = previousPassword;
+    if (previousSecret === undefined) delete process.env.TOKEN_SECRET;
+    else process.env.TOKEN_SECRET = previousSecret;
+  }
+});
+
+test("product save trusts a successful conditional write when reads lag", async () => {
+  const previousPassword = process.env.ADMIN_PASSWORD;
+  const previousSecret = process.env.TOKEN_SECRET;
+  process.env.ADMIN_PASSWORD = "temporary-test-password";
+  process.env.TOKEN_SECRET = "temporary-test-token-secret";
+
+  try {
+    const store = new StaleProductsReadStore();
+    const handler = createApiHandler(() => store);
+    const login = await handler(new Request("https://shop.test/api/index?_route=admin/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: process.env.ADMIN_PASSWORD }),
+    }));
+    const { token } = await login.json();
+    const save = await handler(new Request("https://shop.test/api/index?_route=admin/product", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-token": token },
+      body: JSON.stringify({ name: "New pouch", price: 250, stock: 2, category: "bags", images: [] }),
+    }));
+    assert.equal(save.status, 201);
+    assert.equal(JSON.parse(store.values.get("products")).products.length, 2);
   } finally {
     if (previousPassword === undefined) delete process.env.ADMIN_PASSWORD;
     else process.env.ADMIN_PASSWORD = previousPassword;
