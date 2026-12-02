@@ -81,7 +81,7 @@ The five default, editable categories are Bags, Keychains, Flowers, Scarves and 
 
 ## How it works
 
-- Shop and Admin always use the same live API. Products and categories refresh from the API; customer-device `localStorage` is limited to cart, wishlist and theme preference.
+- Shop and Admin always use the same live API. Products and categories refresh from the API; customer-device `localStorage` is limited to cart and wishlist.
 - Product prices, option extras, stock, delivery and totals are recalculated by the server.
 - Razorpay payments are verified server-side. The signed webhook also marks captured orders Paid if the customer closes the checkout before the browser verification call completes.
 - Paid orders reduce stock once; cancelling or refunding a reduced order restores stock once. If paid stock is no longer available, the order remains Paid and Admin shows a **Check stock** warning.

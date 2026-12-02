@@ -648,7 +648,9 @@ function queuePincodeLookup(value, preserveSelection = false) {
       ls.set("yc_form", S.form);
     } catch (err) {
       if (requestId !== S.pinLookup) return;
-      S.locationMessage = err.message || "Location lookup unavailable. Enter your location in the address manually.";
+      S.locationMessage = err instanceof TypeError
+        ? "Post office lookup is unavailable. Include your area, district and state in the full address."
+        : err.message || "Location lookup unavailable. Enter your location in the address manually.";
       renderPincodeLocations();
     }
   }, 350);
@@ -715,22 +717,7 @@ $("#trackForm").addEventListener("submit", async (e) => {
   } catch (err) { out.textContent = err.message; }
 });
 
-/* ---------- theme + start ---------- */
-const root = document.documentElement;
-function setTheme(t) {
-  if (t === "system") delete root.dataset.theme;
-  else root.dataset.theme = t || "light";
-  const dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-  root.style.colorScheme = dark ? "dark" : "light";
-  $('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue("--bg").trim();
-  $("#themeBtn").textContent = dark ? "☀️" : "🌙";
-}
-setTheme(ls.get("yc_theme", "system"));
-$("#themeBtn").addEventListener("click", () => {
-  const dark = root.dataset.theme === "dark" || (!root.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches);
-  const next = dark ? "light" : "dark"; ls.set("yc_theme", next); setTheme(next);
-});
-
+/* ---------- start ---------- */
 renderCount();
 load();
 setInterval(load, 30000);

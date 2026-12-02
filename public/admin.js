@@ -7,28 +7,6 @@ const inr = (n) => "₹" + Number(n).toLocaleString("en-IN");
 const PAY = ["Pending", "Paid", "Failed", "Refunded"];
 const STAT = ["Placed", "Preparing", "Shipped", "Delivered", "Cancelled"];
 
-const themeRoot = document.documentElement;
-function applyAdminTheme(theme) {
-  if (theme === "system") delete themeRoot.dataset.theme;
-  else themeRoot.dataset.theme = theme;
-  const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-  themeRoot.style.colorScheme = dark ? "dark" : "light";
-  $("#adminTheme").textContent = dark ? "☀️ Theme" : "🌙 Theme";
-}
-let adminTheme = "system";
-try {
-  const savedTheme = localStorage.getItem("yc_theme");
-  adminTheme = savedTheme ? JSON.parse(savedTheme) : "system";
-} catch { /* use system preference */ }
-if (!["system", "light", "dark"].includes(adminTheme)) adminTheme = "system";
-applyAdminTheme(adminTheme);
-$("#adminTheme").addEventListener("click", () => {
-  const currentDark = themeRoot.dataset.theme === "dark" || (!themeRoot.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches);
-  adminTheme = currentDark ? "light" : "dark";
-  try { localStorage.setItem("yc_theme", JSON.stringify(adminTheme)); } catch { /* theme remains active for this page */ }
-  applyAdminTheme(adminTheme);
-});
-
 let token = "";
 try { token = sessionStorage.getItem("yc_admin") || ""; } catch { /* ignore */ }
 let timer = null, lastHash = "", lastCount = null, pending = null, photos = [], optionGroups = [], products = [], categories = [], allOrders = [];
