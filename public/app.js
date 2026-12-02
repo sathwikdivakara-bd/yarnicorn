@@ -32,7 +32,7 @@ function wishlistShareUrl() {
 /* ---------- state ---------- */
 const S = {
   products: [], cats: [], cat: "all", loaded: false, failed: false,
-  settings: { whatsapp: "919108186610", instagram: "", email: "", upiId: "7975370066@ybl", deliveryCharge: 60, freeThreshold: 999, razorpayEnabled: false },
+  settings: { whatsapp: "919035656708", instagram: "", email: "", upiId: "7975370066@ybl", deliveryCharge: 60, freeThreshold: 999, razorpayEnabled: false },
   sel: {}, cart: ls.get("yc_cart", []),
   wishlist: ls.get("yc_wishlist", []),
   view: "cart", form: ls.get("yc_form", {}), order: null, rz: null, msg: "", busy: false, formErr: "",

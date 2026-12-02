@@ -72,7 +72,7 @@ Set the same webhook secret in `RAZORPAY_WEBHOOK_SECRET` and subscribe to `payme
 ## First steps
 
 1. Open `/admin.html` and log in with `ADMIN_PASSWORD`.
-2. In **Settings**, confirm WhatsApp (`919108186610`), UPI (`7975370066@ybl`), delivery charge, free-delivery threshold and contact links.
+2. In **Settings**, confirm WhatsApp (`919035656708`), UPI (`7975370066@ybl`), delivery charge, free-delivery threshold and contact links.
 3. Add your real products and photos in **Products**. The store starts with three sample products only when its product store is empty.
 4. Place a ₹1 test order and confirm it appears in Admin and can be tracked.
 5. Configure Razorpay test keys and verify a test payment before switching to live keys.
