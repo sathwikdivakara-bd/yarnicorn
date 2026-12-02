@@ -31,7 +31,7 @@ function wishlistShareUrl() {
 
 /* ---------- state ---------- */
 const S = {
-  products: [], cats: [], cat: "all", loaded: false, failed: false,
+  products: [], cats: [], cat: "all", collection: "", loaded: false, failed: false,
   settings: { whatsapp: "919035656708", instagram: "", email: "", upiId: "7975370066@ybl", deliveryCharge: 60, freeThreshold: 999, razorpayEnabled: false },
   sel: {}, cart: ls.get("yc_cart", []),
   wishlist: ls.get("yc_wishlist", []),
@@ -160,7 +160,7 @@ function renderCategories() {
     const name = typeof c === "string" ? c : c.name;
     const ps = S.products.filter((p) => p.category === slug);
     const photo = ps.find((p) => p.image)?.image;
-    return `<button class="category-tile" data-cat="${esc(slug)}"><span class="category-art">${photo ? `<img src="${esc(photo)}" alt="" loading="lazy">` : icons[slug] || "🧶"}</span><strong>${esc(name)}</strong><small>${ps.length} piece${ps.length === 1 ? "" : "s"}</small></button>`;
+    return `<button type="button" class="category-tile" data-cat="${esc(slug)}"><span class="category-art">${photo ? `<img src="${esc(photo)}" alt="" loading="lazy">` : icons[slug] || "🧶"}</span><strong>${esc(name)}</strong><small>${ps.length} piece${ps.length === 1 ? "" : "s"}</small></button>`;
   }).join("");
 }
 function renderNav() {
@@ -172,15 +172,15 @@ function renderNav() {
   $("#nav").innerHTML = `${links}<button type="button" class="nav-wishlist" id="navWishlist">♡ Wishlist <span class="count" id="mobileWishlistCount" aria-live="polite">${S.wishlist.length}</span></button>`;
   $("#footerCategories").innerHTML = links;
 }
-function collectionCard(p) { return `<article class="collection-card"><span>${p.image ? `<img src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy">` : esc(p.emoji)}</span><div><strong>${esc(p.name)}</strong><small>${inr(p.price)}</small></div></article>`; }
+function collectionCard(p) { return `<article class="collection-card" data-id="${esc(p.id)}" role="button" tabindex="0" aria-label="Quick view ${esc(p.name)}"><span>${p.image ? `<img src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy">` : esc(p.emoji)}</span><div><strong>${esc(p.name)}</strong><small>${inr(p.price)}</small></div></article>`; }
 function renderCollections() {
   const newest = [...S.products].sort((a,b) => (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0)).slice(0,4);
   const blocks = [
-    ["Bestsellers", S.products.filter((p) => /bestseller/i.test(p.tag || "")).slice(0,4), "all"],
-    ["New in", newest, "all"],
-    ["Gift favourites", S.products.filter((p) => /gift favourite/i.test(p.tag || "")).slice(0,4), "all"],
+    ["Bestsellers", S.products.filter((p) => /bestseller/i.test(p.tag || "")).slice(0,4), "bestsellers"],
+    ["New in", newest, "newest"],
+    ["Gift favourites", S.products.filter((p) => /gift favourite/i.test(p.tag || "")).slice(0,4), "gift-favourites"],
   ].filter((x) => x[1].length);
-  $("#collectionBlocks").innerHTML = blocks.map(([title, ps, cat]) => `<section class="collection"><div class="collection-head"><h3>${esc(title)}</h3><button class="link" data-viewall="${esc(cat)}">View all</button></div><div class="collection-grid">${ps.map(collectionCard).join("")}</div></section>`).join("");
+  $("#collectionBlocks").innerHTML = blocks.map(([title, ps, key]) => `<section class="collection"><div class="collection-head"><h3>${esc(title)}</h3><button type="button" class="link" data-viewall="${esc(key)}">View all</button></div><div class="collection-grid">${ps.map(collectionCard).join("")}</div></section>`).join("");
 }
 function renderChips() {
   const cats = [{ slug: "all", name: "All" }, ...S.cats.map((c) => typeof c === "string" ? { slug: c, name: c } : c)];
@@ -220,6 +220,8 @@ function renderGrid() {
   if (!S.loaded) { g.innerHTML = `<div class="skeletons">${Array.from({length:4},()=>'<div class="card skeleton"><div class="thumb"></div><div class="card-body"><div class="sk-line"></div><div class="sk-line short"></div></div></div>').join("")}</div>`; return; }
   if (S.failed) { g.innerHTML = `<p class="muted">We could not load the shop. <button class="btn small ghost" id="retry">Try again</button></p>`; return; }
   let list = S.products.filter((p) => S.cat === "all" || p.category === S.cat);
+  if (S.collection === "bestsellers") list = list.filter((p) => /bestseller/i.test(p.tag || ""));
+  else if (S.collection === "gift-favourites") list = list.filter((p) => /gift favourite/i.test(p.tag || ""));
   const q = S.search.trim().toLowerCase();
   if (q) list = list.filter((p) => `${p.name} ${p.description} ${p.category} ${p.tag}`.toLowerCase().includes(q));
   if (S.sort === "price-low") list.sort((a,b) => a.price-b.price);
@@ -265,7 +267,7 @@ function toggleWishlist(productId) {
 
 $("#chips").addEventListener("click", (e) => {
   const b = e.target.closest("[data-cat]"); if (!b) return;
-  S.cat = b.dataset.cat; renderChips(); renderGrid();
+  S.cat = b.dataset.cat; S.collection = ""; renderChips(); renderGrid();
 });
 $("#grid").addEventListener("click", (e) => {
   if (e.target.id === "retry") { load(); return; }
@@ -290,14 +292,45 @@ $("#grid").addEventListener("change", (e) => {
 });
 
 /* ---------- category, search and quick view ---------- */
-function filterCategory(cat) {
-  S.cat = cat; renderChips(); renderGrid(); location.hash = "#shop";
+function filterCategory(cat, collection = "") {
+  S.cat = cat;
+  S.collection = collection;
+  S.search = "";
+  if ($("#shopSearch")) $("#shopSearch").value = "";
+  if ($("#siteSearch")) $("#siteSearch").value = "";
+  if (collection === "newest") {
+    S.sort = "newest";
+    if ($("#sortSelect")) $("#sortSelect").value = "newest";
+  }
+  renderChips();
+  renderGrid();
+  $("#shop")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (location.hash !== "#shop") history.replaceState(null, "", "#shop");
 }
 $("#categoryGrid").addEventListener("click", (e) => {
   const b = e.target.closest("[data-cat]"); if (b) filterCategory(b.dataset.cat);
 });
 $("#collectionBlocks").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-viewall]"); if (b) filterCategory(b.dataset.viewall);
+  const b = e.target.closest("[data-viewall]");
+  if (b) {
+    const v = b.dataset.viewall;
+    if (v === "bestsellers" || v === "gift-favourites" || v === "newest") filterCategory("all", v);
+    else filterCategory(v);
+    return;
+  }
+  const cardEl = e.target.closest(".collection-card[data-id]");
+  if (cardEl) {
+    const p = pById(cardEl.dataset.id);
+    if (p) openQuickView(p);
+  }
+});
+$("#collectionBlocks").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  const cardEl = e.target.closest(".collection-card[data-id]");
+  if (!cardEl) return;
+  e.preventDefault();
+  const p = pById(cardEl.dataset.id);
+  if (p) openQuickView(p);
 });
 document.addEventListener("click", (e) => {
   if (e.target.closest("#navWishlist")) {

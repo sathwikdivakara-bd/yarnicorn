@@ -347,6 +347,7 @@ $("#pForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const body = productFormData();
   if (!body.name.trim() || !(Number(body.price) > 0)) { $("#pMsg").innerHTML = `<span class="error">Enter a name and a price above ₹0.</span>`; return; }
+  if (!body.category) { $("#pMsg").innerHTML = `<span class="error">Select a category before saving.</span>`; return; }
   if (optionGroups.some((group) => !group.name.trim() || !group.values.length || group.values.some((value) => !value.name.trim() || !Number.isFinite(value.extraPrice) || value.extraPrice < 0))) {
     $("#pMsg").innerHTML = `<span class="error">Complete each option group and value with a valid extra price.</span>`; return;
   }
@@ -358,18 +359,20 @@ $("#pForm").addEventListener("submit", async (e) => {
     const productId = saved.product.id;
     $("#p_id").value = productId;
     $("#photoProgress").textContent = "";
-    for (let i = 0; i < toUpload.length; i++) {
-      const photo = toUpload[i];
-      $("#photoProgress").textContent = `Uploading photo ${i + 1} of ${toUpload.length}…`;
-      try {
-        const result = await api("/admin/product-image", { method: "POST", body: JSON.stringify({ id: productId, image: photo.data }) });
-        photo.n = result.image.n; photo.v = result.image.v; photo.url = result.image.url; photo.error = "";
-        photo.existing = true; photo.data = "";
-      } catch (err) { photo.error = err.message; }
-      renderPhotos();
+    if (toUpload.length) {
+      for (let i = 0; i < toUpload.length; i++) {
+        const photo = toUpload[i];
+        $("#photoProgress").textContent = `Uploading photo ${i + 1} of ${toUpload.length}…`;
+        try {
+          const result = await api("/admin/product-image", { method: "POST", body: JSON.stringify({ id: productId, image: photo.data }) });
+          photo.n = result.image.n; photo.v = result.image.v; photo.url = result.image.url; photo.error = "";
+          photo.existing = true; photo.data = "";
+        } catch (err) { photo.error = err.message; }
+        renderPhotos();
+      }
+      const finalImages = photos.filter((photo) => photo.existing).map(({ n, v }) => ({ n, v }));
+      await api("/admin/product", { method: "POST", body: JSON.stringify({ ...productFormData(productId), images: finalImages }) });
     }
-    const finalImages = photos.filter((photo) => photo.existing).map(({ n, v }) => ({ n, v }));
-    await api("/admin/product", { method: "POST", body: JSON.stringify({ ...productFormData(productId), images: finalImages }) });
     await loadProducts();
     if (photos.some((photo) => !photo.existing && photo.error)) {
       const errors = photos.filter((photo) => !photo.existing && photo.error).map((photo) => `${photo.name}: ${photo.error}`).join(" · ");
@@ -377,6 +380,7 @@ $("#pForm").addEventListener("submit", async (e) => {
       $("#pMsg").innerHTML = `<span class="error">${esc(errors)}. Retry Save product to upload them.</span>`;
     } else {
       toast("Product saved"); pReset();
+      $("#pMsg").innerHTML = `<span class="ok">Product saved and added to shop.</span>`;
     }
   } catch (err) { $("#pMsg").innerHTML = `<span class="error">${esc(err.message)}</span>`; }
   finally { btn.disabled = false; }

@@ -53,10 +53,10 @@ img { max-width: 100%; display: block; }
 .hero h1 { font-size: clamp(3rem, 8vw, 6.2rem); font-weight: 600; letter-spacing: -.035em; color: var(--head); margin-bottom: .35rem; }
 .hero-sub { font-size: clamp(1rem, 2vw, 1.15rem); max-width: 36em; color: var(--muted); margin: 0 auto 1.3rem; }
 .hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .65rem; }
-.hero-art { position: relative; width: 100%; max-width: 1180px; min-height: clamp(210px, 36vw, 390px); overflow: hidden; background: linear-gradient(120deg,var(--bg2),var(--card) 48%,var(--stitch)); border: 1px dashed var(--stitch); border-radius: 28px; box-shadow: var(--shadow); }
+.hero-art { position: relative; width: 100%; max-width: 1180px; min-height: clamp(230px, 38vw, 420px); display: grid; place-items: center; padding: 1.5rem 1.5rem 3rem; overflow: hidden; background: linear-gradient(120deg,var(--bg2),var(--card) 48%,var(--stitch)); border: 1px dashed var(--stitch); border-radius: 28px; box-shadow: var(--shadow); }
 .hero-art::before { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(115deg, transparent 0 38px, color-mix(in srgb,var(--card) 36%,transparent) 38px 58px); }
 .hero-art::after { content: "HANDMADE CROCHET · MADE TO MAKE YOU SMILE"; position: absolute; left: 50%; bottom: 1rem; transform: translateX(-50%); width: max-content; max-width: 90%; color: var(--head); font-size: .7rem; font-weight: 800; letter-spacing: .2em; text-align: center; }
-.hero-stamp { position: absolute; z-index: 1; left: 50%; top: 50%; transform: translate(-50%,-50%) rotate(-4deg); padding: .8rem 1.5rem; border: 1px dashed var(--accent); border-radius: 50%; color: var(--head); background: var(--card); font-family: "Cormorant Garamond", serif; font-size: clamp(1rem, 2vw, 1.5rem); font-weight: 700; letter-spacing: .08em; line-height: 1.35; text-align: center; }
+.hero-stamp { position: relative; z-index: 1; width: 100%; display: grid; place-items: center; color: var(--head); font-family: "Cormorant Garamond", serif; font-size: clamp(2.5rem, 8.5vw, 6.2rem); font-weight: 700; letter-spacing: .04em; line-height: .98; text-align: center; }
 .yarn { position: absolute; z-index: 1; font-size: clamp(3rem, 8vw, 6.5rem); filter: drop-shadow(0 6px 8px color-mix(in srgb,var(--head) 20%,transparent)); }
 .y1 { top: 11%; left: 12%; transform: rotate(-12deg); } .y2 { top: 9%; right: 13%; transform: rotate(10deg); }
 .y3 { bottom: 13%; left: 22%; } .y4 { bottom: 13%; right: 21%; transform: rotate(8deg); }
@@ -175,7 +175,8 @@ select, input, textarea { font: inherit; color: var(--ink); background: var(--bg
 .collection-head h3 { font-size:1.8rem; }
 .link { border:0;background:none;color:var(--accent);font-weight:800;cursor:pointer; }
 .collection-grid { display:grid;grid-template-columns:repeat(4,1fr);gap:.8rem; }
-.collection-card { border:2px dashed var(--stitch);border-radius:18px;overflow:hidden;background:var(--card); }
+.collection-card { border:2px dashed var(--stitch);border-radius:18px;overflow:hidden;background:var(--card);cursor:pointer;transition:transform .2s ease,box-shadow .2s ease; }
+.collection-card:hover { transform:translateY(-3px);box-shadow:0 10px 24px rgba(104,48,57,.14); }
 .collection-card>span { aspect-ratio:1.3;display:grid;place-items:center;background:var(--bg2);font-size:3rem; }
 .collection-card img { width:100%;height:100%;object-fit:cover; }
 .collection-card div { display:flex;justify-content:space-between;padding:.6rem .8rem;gap:.5rem; }

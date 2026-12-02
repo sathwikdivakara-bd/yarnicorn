@@ -5,7 +5,7 @@
   "type": "module",
   "description": "YARNICORN handmade crochet shop",
   "scripts": {
-    "dev": "npx vercel dev",
+    "dev:vercel": "npx vercel dev",
     "dev:netlify": "netlify dev",
     "check": "node --check netlify/functions/api.mjs && node --check public/app.js && node --check public/admin.js && node --check api/index.js && node --check lib/vercel-blob-store.mjs && node --check test/vercel-api.test.mjs",
     "test": "node --test"
