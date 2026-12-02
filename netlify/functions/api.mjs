@@ -8,7 +8,7 @@ const CATEGORIES = ["flowers", "bouquets", "plushies", "keychains", "bags", "acc
 const PAY = ["Pending", "Paid", "Failed", "Refunded"];
 const STAT = ["Placed", "Preparing", "Shipped", "Delivered", "Cancelled"];
 const DEF_SETTINGS = {
-  whatsapp: "91903565708",
+  whatsapp: "9035656708",
   instagram: "https://instagram.com/yarnicorn",
   email: "hello@yarnicorn.in",
   upiId: "7975370066@ybl",
@@ -470,7 +470,7 @@ async function adminSettingsSave(req, s) {
   const b = await readBody(req);
   const cur = await getSettings(s);
   const whatsapp = String(b.whatsapp ?? cur.whatsapp).replace(/\D/g, "");
-  if (!/^\d{10,15}$/.test(whatsapp)) bad(400, "WhatsApp number must include country code, e.g. 91903565708");
+  if (!/^\d{10,15}$/.test(whatsapp)) bad(400, "WhatsApp number must include country code, e.g. 919035656708");
   const instagram = clean(b.instagram ?? cur.instagram, 200);
   if (instagram && !/^https?:\/\//i.test(instagram)) bad(400, "Instagram link must start with https://");
   const email = clean(b.email ?? cur.email, 120);
