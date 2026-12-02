@@ -671,7 +671,7 @@ async function adminSettingsSave(req, s) {
   const b = await readBody(req);
   const cur = await getSettings(s);
   const whatsapp = String(b.whatsapp ?? cur.whatsapp).replace(/\D/g, "");
-  if (!/^\d{10,15}$/.test(whatsapp)) bad(400, "WhatsApp number must include country code, e.g. 919035656708");
+  if (!/^\d{10,15}$/.test(whatsapp)) bad(400, "WhatsApp number must include country code, e.g. 919108186610");
   const instagram = clean(b.instagram ?? cur.instagram, 200);
   if (instagram && !/^https?:\/\//i.test(instagram)) bad(400, "Instagram link must start with https://");
   const email = clean(b.email ?? cur.email, 120);
