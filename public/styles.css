@@ -1,23 +1,23 @@
 :root {
-  --bg:#fde9ee; --bg2:#fad5df; --card:#fff5f8; --ink:#9e3b25; --head:#8a2f1c;
-  --muted:#914d3b; --accent:#b4482d; --on-accent:#fff5f8; --stitch:#e9a8b8;
-  --pink:var(--bg2); --pink-d:var(--accent); --peach:var(--bg2); --sage:#d9ead9;
-  --danger:#963446; --danger-bg:#f3c4cc; --ok:#3d6545; --ok-bg:#e1efdf; --warning:#765000;
-  --shadow:0 8px 26px rgba(104,48,57,.12);
+  --bg:#fff7f3; --bg2:#fcecf0; --stripe-alt:#fff8f4; --card:#fff8f4; --ink:#512d36; --head:#852139;
+  --muted:#805d67; --accent:#852139; --on-accent:#fff8f4; --stitch:#edbdc8;
+  --pink:var(--bg2); --pink-d:var(--accent); --peach:#f8dfe3; --sage:#f3e7e2;
+  --danger:#8b2d42; --danger-bg:#f6dce3; --ok:#3d6545; --ok-bg:#e1efdf; --warning:#765000;
+  --shadow:0 8px 26px rgba(96,35,53,.12);
 }
 :root[data-theme="dark"] {
-  --bg:#2a1a1d; --bg2:#3a2529; --card:#38282d;   --ink:#f4c0b0; --head:#f6c9bb;
-  --muted:#d6a69a; --accent:#e27c5d; --on-accent:#2a1a1d; --stitch:#8c5558;
-  --pink:var(--bg2); --pink-d:var(--accent); --peach:#4b3034; --sage:#3b4b3b;
-  --danger:#f09a91; --danger-bg:#512b33; --ok:#a9d8ad; --ok-bg:#304333; --warning:#f2ca78;
+  --bg:#2a1a1d; --bg2:#3b252d; --stripe-alt:#2f1e25; --card:#39262d; --ink:#f4dce3; --head:#ffe2e9;
+  --muted:#d2adb9; --accent:#ee849c; --on-accent:#2a1a1d; --stitch:#875464;
+  --pink:var(--bg2); --pink-d:var(--accent); --peach:#493039; --sage:#44343a;
+  --danger:#ff9aa7; --danger-bg:#512b33; --ok:#a9d8ad; --ok-bg:#304333; --warning:#f2ca78;
   --shadow:0 6px 24px rgba(0,0,0,.35);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg:#2a1a1d; --bg2:#3a2529; --card:#38282d; --ink:#f4c0b0; --head:#f6c9bb;
-    --muted:#d6a69a; --accent:#e27c5d; --on-accent:#2a1a1d; --stitch:#8c5558;
-    --pink:var(--bg2); --pink-d:var(--accent); --peach:#4b3034; --sage:#3b4b3b;
-    --danger:#f09a91; --danger-bg:#512b33; --ok:#a9d8ad; --ok-bg:#304333; --warning:#f2ca78;
+    --bg:#2a1a1d; --bg2:#3b252d; --stripe-alt:#2f1e25; --card:#39262d; --ink:#f4dce3; --head:#ffe2e9;
+    --muted:#d2adb9; --accent:#ee849c; --on-accent:#2a1a1d; --stitch:#875464;
+    --pink:var(--bg2); --pink-d:var(--accent); --peach:#493039; --sage:#44343a;
+    --danger:#ff9aa7; --danger-bg:#512b33; --ok:#a9d8ad; --ok-bg:#304333; --warning:#f2ca78;
     --shadow:0 6px 24px rgba(0,0,0,.35);
   }
 }
@@ -62,13 +62,13 @@ img { max-width: 100%; display: block; }
 .btn:not(:disabled):hover { filter: brightness(1.06); }
 
 /* hero */
-.hero { display: flex; flex-direction: column; gap: 1.6rem; align-items: center; padding: clamp(2rem, 5vw, 4rem) 1.2rem 2rem; max-width: 1180px; margin: 0 auto; }
+.hero { display: flex; flex-direction: column; gap: 1.6rem; align-items: center; padding: clamp(2rem, 5vw, 4rem) 1.2rem 2rem; max-width: none; margin: 0 auto; background: repeating-linear-gradient(90deg, var(--bg2) 0 32px, var(--stripe-alt) 32px 64px); }
 .hero-text { text-align: center; max-width: 780px; }
 .hero-kicker { color: var(--accent); font-size: .82rem; font-weight: 800; letter-spacing: .15em; text-transform: uppercase; margin: 0 0 .6rem; }
 .hero h1 { font-size: clamp(3rem, 8vw, 6.2rem); font-weight: 600; letter-spacing: -.035em; color: var(--head); margin-bottom: .35rem; }
 .hero-sub { font-size: clamp(1rem, 2vw, 1.15rem); max-width: 36em; color: var(--muted); margin: 0 auto 1.3rem; }
 .hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .65rem; }
-.hero-art { position: relative; width: 100%; min-height: clamp(210px, 36vw, 390px); overflow: hidden; background: linear-gradient(120deg,var(--bg2),var(--card) 48%,var(--stitch)); border: 1px dashed var(--stitch); border-radius: 28px; box-shadow: var(--shadow); }
+.hero-art { position: relative; width: 100%; max-width: 1180px; min-height: clamp(210px, 36vw, 390px); overflow: hidden; background: linear-gradient(120deg,var(--bg2),var(--card) 48%,var(--stitch)); border: 1px dashed var(--stitch); border-radius: 28px; box-shadow: var(--shadow); }
 .hero-art::before { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(115deg, transparent 0 38px, color-mix(in srgb,var(--card) 36%,transparent) 38px 58px); }
 .hero-art::after { content: "HANDMADE CROCHET · MADE TO MAKE YOU SMILE"; position: absolute; left: 50%; bottom: 1rem; transform: translateX(-50%); width: max-content; max-width: 90%; color: var(--head); font-size: .7rem; font-weight: 800; letter-spacing: .2em; text-align: center; }
 .hero-stamp { position: absolute; z-index: 1; left: 50%; top: 50%; transform: translate(-50%,-50%) rotate(-4deg); padding: .8rem 1.5rem; border: 1px dashed var(--accent); border-radius: 50%; color: var(--head); background: var(--card); font-family: "Cormorant Garamond", serif; font-size: clamp(1rem, 2vw, 1.5rem); font-weight: 700; letter-spacing: .08em; line-height: 1.35; text-align: center; }
