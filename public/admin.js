@@ -30,11 +30,23 @@ function showApp() {
   loadOrders(true); loadProducts(); loadSettings(); loadStats();
   clearInterval(timer); timer = setInterval(() => { loadOrders(false); loadStats(); }, 15000);
 }
+function setPasswordVisibility(show) {
+  $("#pw").type = show ? "text" : "password";
+  $("#togglePw").setAttribute("aria-pressed", String(show));
+  $("#togglePw").setAttribute("aria-label", show ? "Hide password" : "Show password");
+  $("#togglePw").title = show ? "Hide password" : "Show password";
+  $("#pwEyeOpen").hidden = show;
+  $("#pwEyeClosed").hidden = !show;
+}
 function logout() {
   token = ""; try { sessionStorage.removeItem("yc_admin"); } catch { /* ignore */ }
   clearInterval(timer); lastHash = ""; lastCount = null;
   $("#app").hidden = true; $("#login").hidden = false; $("#pw").value = "";
+  setPasswordVisibility(false);
 }
+$("#togglePw").addEventListener("click", () => {
+  setPasswordVisibility($("#pw").type === "password");
+});
 $("#loginForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $("#loginBtn"); btn.disabled = true; $("#loginErr").textContent = "";
