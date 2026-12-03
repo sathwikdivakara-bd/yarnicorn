@@ -239,7 +239,7 @@ $("#productList").addEventListener("click", async (e) => {
   if (del) {
     const p = products.find((x) => x.id === del.dataset.del);
     if (!p || !confirm(`Delete "${p.name}"? This cannot be undone.`)) return;
-    try { await api("/admin/product?id=" + encodeURIComponent(p.id), { method: "DELETE" }); toast("Product deleted"); pReset(); loadProducts(); }
+    try { await api("/admin/product?id=" + encodeURIComponent(p.id), { method: "DELETE" }); toast("Product deleted"); pReset(); await loadProducts(); $("#pMsg").innerHTML = `<span class="ok">Product deleted.</span>`; }
     catch (err) { toast(err.message); }
   }
 });
@@ -346,7 +346,7 @@ $("#pReset").addEventListener("click", pReset);
 $("#pForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const body = productFormData();
-  if (!body.name.trim() || !(Number(body.price) > 0)) { $("#pMsg").innerHTML = `<span class="error">Enter a name and a price above ₹0.</span>`; return; }
+  if (body.name.trim().length < 2 || !(Number(body.price) > 0)) { $("#pMsg").innerHTML = `<span class="error">Enter a product name (at least 2 characters) and a price above ₹0.</span>`; return; }
   if (!body.category) { $("#pMsg").innerHTML = `<span class="error">Select a category before saving.</span>`; return; }
   if (optionGroups.some((group) => !group.name.trim() || !group.values.length || group.values.some((value) => !value.name.trim() || !Number.isFinite(value.extraPrice) || value.extraPrice < 0))) {
     $("#pMsg").innerHTML = `<span class="error">Complete each option group and value with a valid extra price.</span>`; return;

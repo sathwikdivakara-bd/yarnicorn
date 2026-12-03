@@ -66,7 +66,8 @@ test("shared API dispatches Vercel rewrite routes to login and products", async 
   process.env.TOKEN_SECRET = "temporary-test-token-secret";
 
   try {
-    const handler = createApiHandler(() => new MemoryStore());
+    const store = new MemoryStore();
+    const handler = createApiHandler(() => store);
     const login = await handler(new Request("https://shop.test/api/index?_route=admin/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -143,5 +144,93 @@ test("Vercel entrypoint explains when Blob storage is not connected", async () =
     else process.env.BLOB_STORE_ID = previousStoreId;
     if (previousOidcToken === undefined) delete process.env.VERCEL_OIDC_TOKEN;
     else process.env.VERCEL_OIDC_TOKEN = previousOidcToken;
+  }
+});
+
+test("admin product CRUD (create, read, update, delete) and settings work end-to-end", async () => {
+  const previousPassword = process.env.ADMIN_PASSWORD;
+  const previousSecret = process.env.TOKEN_SECRET;
+  process.env.ADMIN_PASSWORD = "temporary-test-password";
+  process.env.TOKEN_SECRET = "temporary-test-token-secret";
+
+  try {
+    const store = new MemoryStore();
+    const handler = createApiHandler(() => store);
+    const login = await handler(new Request("https://shop.test/api/index?_route=admin/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: process.env.ADMIN_PASSWORD }),
+    }));
+    assert.equal(login.status, 200);
+    const { token } = await login.json();
+    const authHeaders = { "content-type": "application/json", "x-token": token };
+
+    // Create
+    const createRes = await handler(new Request("https://shop.test/api/index?_route=admin/product", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        name: "Crochet Bunny",
+        price: "349",
+        stock: "6",
+        category: "keychains",
+        colors: ["Cream"],
+        options: [{ name: "Colour", values: [{ name: "Cream", extraPrice: 0 }] }],
+        featured: true,
+        images: [],
+      }),
+    }));
+    assert.equal(createRes.status, 201);
+    const { product: created } = await createRes.json();
+    assert.equal(created.name, "Crochet Bunny");
+    assert.equal(created.price, 349);
+
+    // Read
+    const listRes = await handler(new Request("https://shop.test/api/index?_route=products"));
+    assert.equal(listRes.status, 200);
+    const { products: listed } = await listRes.json();
+    assert.ok(listed.some((p) => p.id === created.id && p.name === "Crochet Bunny"));
+
+    // Update
+    const updateRes = await handler(new Request("https://shop.test/api/index?_route=admin/product", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        id: created.id,
+        name: "Crochet Bunny Deluxe",
+        price: "399",
+        stock: "4",
+        category: "keychains",
+        colors: ["Cream"],
+        options: [{ name: "Colour", values: [{ name: "Cream", extraPrice: 0 }] }],
+        images: [],
+      }),
+    }));
+    assert.equal(updateRes.status, 200);
+    const { product: updated } = await updateRes.json();
+    assert.equal(updated.name, "Crochet Bunny Deluxe");
+    assert.equal(updated.price, 399);
+
+    // Delete
+    const delRes = await handler(new Request(`https://shop.test/api/index?_route=admin/product&id=${encodeURIComponent(created.id)}`, {
+      method: "DELETE",
+      headers: authHeaders,
+    }));
+    assert.equal(delRes.status, 200);
+    const afterDel = await (await handler(new Request("https://shop.test/api/index?_route=products"))).json();
+    assert.ok(!afterDel.products.some((p) => p.id === created.id));
+
+    // Stats & Orders & Settings
+    const statsRes = await handler(new Request("https://shop.test/api/index?_route=admin/stats", { headers: authHeaders }));
+    assert.equal(statsRes.status, 200);
+    const ordersRes = await handler(new Request("https://shop.test/api/index?_route=admin/orders", { headers: authHeaders }));
+    assert.equal(ordersRes.status, 200);
+    const settingsRes = await handler(new Request("https://shop.test/api/index?_route=admin/settings", { headers: authHeaders }));
+    assert.equal(settingsRes.status, 200);
+  } finally {
+    if (previousPassword === undefined) delete process.env.ADMIN_PASSWORD;
+    else process.env.ADMIN_PASSWORD = previousPassword;
+    if (previousSecret === undefined) delete process.env.TOKEN_SECRET;
+    else process.env.TOKEN_SECRET = previousSecret;
   }
 });
