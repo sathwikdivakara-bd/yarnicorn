@@ -8,7 +8,7 @@
 }
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; scroll-padding-top: 76px; }
-body { margin: 0; background: var(--bg); color: var(--ink); font-family: "Nunito", system-ui, sans-serif; line-height: 1.6; }
+body { margin: 0; background: linear-gradient(rgba(255, 247, 243, 0.35), rgba(255, 247, 243, 0.35)), url("/bg-lace.jpg") center / 480px repeat fixed; color: var(--ink); font-family: "Nunito", system-ui, sans-serif; line-height: 1.6; }
 h1, h2, h3 { color:var(--head); font-family: "Cormorant Garamond", Georgia, serif; line-height: 1.08; margin: 0 0 .5em; }
 a { color: inherit; }
 img { max-width: 100%; display: block; }
@@ -47,7 +47,7 @@ img { max-width: 100%; display: block; }
 .btn:not(:disabled):hover { filter: brightness(1.06); }
 
 /* hero */
-.hero { display: flex; flex-direction: column; gap: 1.6rem; align-items: center; padding: clamp(2rem, 5vw, 4rem) 1.2rem 2rem; max-width: none; margin: 0 auto; background: repeating-linear-gradient(90deg, var(--bg2) 0 32px, var(--stripe-alt) 32px 64px); }
+.hero { display: flex; flex-direction: column; gap: 1.6rem; align-items: center; padding: clamp(2rem, 5vw, 4rem) 1.2rem 2rem; max-width: none; margin: 0 auto; background: transparent; }
 .hero-text { text-align: center; max-width: 780px; }
 .hero-kicker { color: var(--accent); font-size: .82rem; font-weight: 800; letter-spacing: .15em; text-transform: uppercase; margin: 0 0 .6rem; }
 .hero h1 { font-size: clamp(3rem, 8vw, 6.2rem); font-weight: 600; letter-spacing: -.035em; color: var(--head); margin-bottom: .35rem; }
@@ -64,7 +64,7 @@ img { max-width: 100%; display: block; }
 
 /* sections */
 .section { padding: 3.5rem 1.2rem; max-width: 1200px; margin: 0 auto; }
-.section.tint { max-width: none; background: var(--bg2); }
+.section.tint { max-width: none; background: color-mix(in srgb, var(--bg2) 82%, transparent); }
 .section.tint > * { max-width: 1160px; margin-left: auto; margin-right: auto; }
 .section-title { text-align: left; font-size: clamp(2.2rem, 5vw, 3.4rem); color: var(--head); letter-spacing: -.025em; }
 .stitched { border: 2px dashed var(--stitch); border-radius: 22px; background: var(--card); padding: 1.4rem; }
