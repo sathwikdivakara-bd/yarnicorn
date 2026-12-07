@@ -8,7 +8,7 @@
 }
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; scroll-padding-top: 76px; }
-body { margin: 0; background: linear-gradient(rgba(255, 247, 243, 0.35), rgba(255, 247, 243, 0.35)), url("/bg-lace.jpg") center / 480px repeat fixed; color: var(--ink); font-family: "Nunito", system-ui, sans-serif; line-height: 1.6; }
+body { margin: 0; background: linear-gradient(rgba(255, 247, 243, 0.35), rgba(255, 247, 243, 0.35)), url("/bg-lace.jpg") center / 480px repeat; color: var(--ink); font-family: "Nunito", system-ui, sans-serif; line-height: 1.6; }
 h1, h2, h3 { color:var(--head); font-family: "Cormorant Garamond", Georgia, serif; line-height: 1.08; margin: 0 0 .5em; }
 a { color: inherit; }
 img { max-width: 100%; display: block; }

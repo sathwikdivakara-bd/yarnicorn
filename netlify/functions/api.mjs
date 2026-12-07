@@ -198,8 +198,9 @@ function seedProducts() {
   ];
 }
 async function getProducts(s) {
-  let list = (await readProductsVersioned(s)).products;
-  if (!Array.isArray(list) || !list.length) { list = seedProducts(); await writeProducts(s, list); }
+  const snapshot = await readProductsVersioned(s);
+  let list = snapshot.products;
+  if (!Array.isArray(list) || !list.length) { list = seedProducts(); await writeProducts(s, list, snapshot.etag); }
   return list;
 }
 function imageEntries(p) {
