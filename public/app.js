@@ -714,17 +714,33 @@ function renderDone(body, title) {
   const destination = [o.customer.address, o.customer.locality, o.customer.district, o.customer.state].filter(Boolean).join(", ");
   const st = S.settings, paid = o.paymentStatus === "Paid";
   const methodLabel = o.paymentMethod === "cod" ? "Cash on Delivery" : o.paymentMethod === "upi_on_delivery" ? "UPI on Delivery" : o.paymentMethod === "upi_scanner" ? "UPI QR Scanner" : "Razorpay";
-  const itemSummary = o.items.map((i) => `${i.name} (${optionsText(i.options || { Colour: i.color })}) x${i.qty}`).join(", ");
+  const subtotal = o.subtotal ?? Math.max(0, o.total - (o.delivery || 0));
+  const itemLines = o.items.map((i, idx) => {
+    const opts = optionsText(i.options || { Colour: i.color });
+    const lineTotal = (i.price || 0) * i.qty;
+    return `${idx + 1}. ${i.name}${opts ? ` (${opts})` : ""} × ${i.qty} = ${inr(lineTotal)}${i.note ? `\n   Note: ${i.note}` : ""}`;
+  }).join("\n");
   const waMsg = [
-    `Hi YARNICORN! Please confirm my order:`,
-    `Order: ${o.orderNo}`,
-    `Name: ${o.customer.name} (${o.customer.phone})`,
-    `Items: ${itemSummary}`,
-    `Total: ${inr(o.total)} (${methodLabel})`,
+    `*YARNICORN — ORDER BILL*`,
+    `Order No: *${o.orderNo}*`,
+    `Date: ${new Date(o.createdAt || Date.now()).toLocaleString("en-IN")}`,
+    o.deliveryCode ? `6-Digit Delivery Code: *${o.deliveryCode}*` : "",
+    ``,
+    `*Items:*`,
+    itemLines,
+    ``,
+    `*Bill Summary:*`,
+    `Subtotal: ${inr(subtotal)}`,
+    `Delivery: ${o.delivery ? inr(o.delivery) : "Free"}`,
+    `*Grand Total: ${inr(o.total)}*`,
+    `Payment: ${methodLabel} (${o.paymentStatus})`,
     o.utr ? `UPI UTR: ${o.utr}` : "",
-    o.deliveryCode ? `Delivery Code: ${o.deliveryCode}` : "",
-    `Address: ${destination} - ${o.customer.pin}`,
-  ].filter(Boolean).join("\n");
+    ``,
+    `*Deliver To:*`,
+    `${o.customer.name} · ${o.customer.phone}`,
+    `${destination} - ${o.customer.pin}`,
+    o.customer.notes ? `Notes: ${o.customer.notes}` : "",
+  ].filter((line) => line !== null && line !== undefined && line !== false).join("\n");
   const wa = `https://wa.me/${st.whatsapp}?text=${encodeURIComponent(waMsg)}`;
   const upiLink = `upi://pay?pa=${encodeURIComponent(st.upiId)}&pn=${encodeURIComponent("YARNICORN")}&am=${o.total}&cu=INR&tn=${encodeURIComponent("Order " + o.orderNo)}`;
   const qrSrc = st.upiQrUrl || "/assets/images/upi-qr.jpg";
