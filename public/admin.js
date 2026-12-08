@@ -67,6 +67,7 @@ const opts = (list, cur) => list.map((x) => `<option${x === cur ? " selected" : 
 function methodLabel(m) {
   if (m === "cod") return "Cash on Delivery";
   if (m === "upi_on_delivery") return "UPI on Delivery";
+  if (m === "upi_scanner") return "UPI QR Scanner";
   if (m === "razorpay") return "Razorpay";
   return m || "UPI";
 }
@@ -91,27 +92,32 @@ function renderOrders(orders) {
   $("#ordersInfo").innerHTML = `${visible.length} shown · ${orders.length} total · <strong>${unpaid} pending/failed</strong> · auto-refreshes every 15s`;
   if (!visible.length) { $("#ordersWrap").innerHTML = `<p class="muted" style="padding:1rem">No matching orders.</p>`; return; }
 
-  $("#ordersWrap").innerHTML = `<table><thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Address</th><th>Items</th><th>Total &amp; Method</th><th>Payment</th><th>Status</th><th>Actions</th></tr></thead><tbody>${visible.map((o) => {
+  $("#ordersWrap").innerHTML = `<table><thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Address</th><th>Items</th><th>Total &amp; Method</th><th>Payment</th><th>Status &amp; Tracking</th><th>Actions</th></tr></thead><tbody>${visible.map((o) => {
     const phone = /^\d{10}$/.test(o.customer.phone) ? `91${o.customer.phone}` : o.customer.phone;
-    const wa = `https://wa.me/${phone}?text=${encodeURIComponent(`Hi ${o.customer.name}, your YARNICORN order ${o.orderNo} is now ${o.orderStatus}.`)}`;
+    const waText = [
+      `Hi ${o.customer.name}, your YARNICORN order ${o.orderNo} is now ${o.orderStatus}.`,
+      o.deliveryCode ? `6-Digit Delivery Code: ${o.deliveryCode}` : "",
+      o.trackingId ? `India Post Tracking: ${o.trackingId}` : "",
+    ].filter(Boolean).join("\n");
+    const wa = `https://wa.me/${phone}?text=${encodeURIComponent(waText)}`;
     const history = (o.history || []).map((h) => `${esc(h.what)} — ${esc(h.who)} — ${esc(new Date(h.at).toLocaleString("en-IN"))}`).join("<br>");
     const destination = [o.customer.address, o.customer.locality, o.customer.district, o.customer.state].filter(Boolean).join(", ");
     const itemText = o.items.map((i) => {
       const options = Object.entries(i.options || (i.color ? { Colour: i.color } : {})).map(([name, value]) => `${esc(name)}: ${esc(value)}`).join(" · ");
       return `<div><strong>${esc(i.name)} × ${i.qty}</strong> · ${inr(i.price || 0)}${options ? `<br><small>${options}</small>` : ""}${i.note ? `<br><small>Note: ${esc(i.note)}</small>` : ""}</div>`;
     }).join("");
-    const canCollect = (o.paymentMethod === "cod" || o.paymentMethod === "upi_on_delivery") && o.paymentStatus !== "Paid" && o.orderStatus !== "Cancelled";
+    const canCollect = (o.paymentMethod === "cod" || o.paymentMethod === "upi_on_delivery" || o.paymentMethod === "upi_scanner") && o.paymentStatus !== "Paid" && o.orderStatus !== "Cancelled";
 
     return `<tr data-no="${esc(o.orderNo)}">
-      <td data-label="Order" class="nowrap"><strong>${esc(o.orderNo)}</strong>${o.needsAttention ? '<br><span class="attention">Check stock</span>' : ""}${o.razorpayPaymentId ? `<br><small class="muted">Ref: ${esc(o.razorpayPaymentId)}</small>` : ""}${history ? `<details><summary>History</summary><small>${history}</small></details>` : ""}</td>
+      <td data-label="Order" class="nowrap"><strong>${esc(o.orderNo)}</strong>${o.deliveryCode ? `<br><small>Code: <strong style="color:var(--accent);letter-spacing:1px">${esc(o.deliveryCode)}</strong></small>` : ""}${o.needsAttention ? '<br><span class="attention">Check stock</span>' : ""}${o.razorpayPaymentId ? `<br><small class="muted">Ref: ${esc(o.razorpayPaymentId)}</small>` : ""}${history ? `<details><summary>History</summary><small>${history}</small></details>` : ""}</td>
       <td data-label="Date" class="nowrap">${esc(new Date(o.createdAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }))}</td>
       <td data-label="Customer"><strong>${esc(o.customer.name)}</strong><br><a href="tel:${esc(o.customer.phone)}">${esc(o.customer.phone)}</a><br><small>${esc(o.customer.email)}</small></td>
       <td data-label="Address" style="min-width:180px">${esc(destination)} - ${esc(o.customer.pin)}${o.customer.notes ? `<br><small class="muted">Notes: ${esc(o.customer.notes)}</small>` : ""}</td>
       <td data-label="Items" style="min-width:170px">${itemText}</td>
-      <td data-label="Total" class="nowrap"><strong>${inr(o.total)}</strong><br><small>${esc(methodLabel(o.paymentMethod))}</small><br><small>${o.delivery ? inr(o.delivery) + " delivery" : "Free delivery"}</small></td>
-      <td data-label="Payment"><select data-k="paymentStatus" aria-label="Payment status for ${esc(o.orderNo)}">${opts(PAY, o.paymentStatus)}</select>${canCollect ? `<br><button type="button" class="btn small primary" style="margin-top:.3rem" data-collect="${esc(o.orderNo)}">Mark Collected</button>` : ""}</td>
-      <td data-label="Status"><select data-k="orderStatus" aria-label="Order status for ${esc(o.orderNo)}">${opts(STAT, o.orderStatus)}</select></td>
-      <td data-label="Actions" class="nowrap"><button type="button" class="btn small ghost" data-print="${esc(o.orderNo)}">Print</button> <a class="btn small wa" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a></td>
+      <td data-label="Total" class="nowrap"><strong>${inr(o.total)}</strong><br><small>${esc(methodLabel(o.paymentMethod))}</small>${o.utr ? `<br><small class="ok">UTR: ${esc(o.utr)}</small>` : ""}<br><small>${o.delivery ? inr(o.delivery) + " delivery" : "Free delivery"}</small></td>
+      <td data-label="Payment"><select data-k="paymentStatus" aria-label="Payment status for ${esc(o.orderNo)}">${opts(PAY, o.paymentStatus)}</select>${canCollect ? `<br><button type="button" class="btn small primary" style="margin-top:.3rem" data-collect="${esc(o.orderNo)}">${o.paymentMethod === "upi_scanner" ? "Mark Paid" : "Mark Collected"}</button>` : ""}</td>
+      <td data-label="Status"><select data-k="orderStatus" aria-label="Order status for ${esc(o.orderNo)}">${opts(STAT, o.orderStatus)}</select><div class="row" style="margin-top:.35rem;gap:.25rem"><input data-track-input placeholder="India Post ID" maxlength="60" value="${esc(o.trackingId || "")}" style="min-width:110px;padding:.25rem .4rem;font-size:.78rem"><button type="button" class="btn small ghost" data-track-save="${esc(o.orderNo)}">Save</button></div></td>
+      <td data-label="Actions" class="nowrap"><button type="button" class="btn small ghost" data-print="${esc(o.orderNo)}">Print Bill</button> <a class="btn small wa" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a></td>
     </tr>`;
   }).join("")}</tbody></table>`;
 }
@@ -146,12 +152,24 @@ $("#ordersWrap").addEventListener("change", async (e) => {
   loadOrders(true); loadStats();
 });
 $("#ordersWrap").addEventListener("click", async (e) => {
+  const trackBtn = e.target.closest("[data-track-save]");
+  if (trackBtn) {
+    const tr = trackBtn.closest("tr");
+    const trackingId = tr?.querySelector("[data-track-input]")?.value.trim() || "";
+    trackBtn.disabled = true;
+    try {
+      await api("/admin/order", { method: "POST", body: JSON.stringify({ orderNo: trackBtn.dataset.trackSave, trackingId }) });
+      toast("Tracking ID saved");
+      loadOrders(true);
+    } catch (err) { toast(err.message); trackBtn.disabled = false; }
+    return;
+  }
   const collectBtn = e.target.closest("[data-collect]");
   if (collectBtn) {
     collectBtn.disabled = true;
     try {
       await api("/admin/order", { method: "POST", body: JSON.stringify({ orderNo: collectBtn.dataset.collect, paymentStatus: "Paid" }) });
-      toast("Payment marked as collected");
+      toast("Payment marked as Paid");
       loadOrders(true); loadStats();
     } catch (err) { toast(err.message); collectBtn.disabled = false; }
     return;
@@ -160,7 +178,7 @@ $("#ordersWrap").addEventListener("click", async (e) => {
   const o = allOrders.find((x) => x.orderNo === b.dataset.print); if (!o) return;
   const w = window.open("", "_blank", "width=760,height=900"); if (!w) return;
   const destination = [o.customer.address, o.customer.locality, o.customer.district, o.customer.state].filter(Boolean).join(", ");
-  w.document.write(`<!doctype html><html><head><title>Packing Slip ${esc(o.orderNo)}</title><style>body{font-family:Arial;padding:24px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #aaa;padding:8px;text-align:left}@media print{button{display:none}}</style></head><body><h1>YARNICORN Packing Slip</h1><p><strong>${esc(o.orderNo)}</strong> · ${esc(methodLabel(o.paymentMethod))} (${esc(o.paymentStatus)})</p><h2>${esc(o.customer.name)} · ${esc(o.customer.phone)}</h2><p>${esc(destination)} - ${esc(o.customer.pin)}</p><table><thead><tr><th>Item</th><th>Options</th><th>Qty</th><th>Unit price</th></tr></thead><tbody>${o.items.map((i) => `<tr><td>${esc(i.name)}</td><td>${esc(Object.entries(i.options || {}).map(([k, v]) => `${k}: ${v}`).join(", ") || "—")}</td><td>${i.qty}</td><td>${inr(i.price || 0)}</td></tr>`).join("")}</tbody></table><p><strong>Total: ${inr(o.total)}</strong></p><button id="printBtn" type="button">Print</button></body></html>`);
+  w.document.write(`<!doctype html><html><head><title>YARNICORN Bill ${esc(o.orderNo)}</title><style>body{font-family:Arial,sans-serif;padding:28px;color:#333;max-width:720px;margin:0 auto}h1{margin:0 0 4px;color:#a64d69}.meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;border-bottom:2px dashed #eab7c5;padding-bottom:12px;margin-bottom:14px}.box{border:1px dashed #ccc;border-radius:10px;padding:12px;margin-bottom:14px}.code-box{background:#fff4f7;border:2px dashed #a64d69;border-radius:10px;padding:12px;text-align:center;margin-bottom:14px}.code-val{font-size:24px;font-weight:800;letter-spacing:5px;color:#a64d69}table{width:100%;border-collapse:collapse;margin-bottom:14px}th,td{border:1px solid #ddd;padding:8px;text-align:left}th{background:#faf5f7}.totals{text-align:right;font-size:15px;line-height:1.7}@media print{button{display:none}}</style></head><body><h1>✿ YARNICORN — Tax / Order Bill</h1><div class="meta"><div><strong>Order No:</strong> ${esc(o.orderNo)}<br><strong>Date:</strong> ${esc(new Date(o.createdAt).toLocaleString("en-IN"))}</div><div><strong>Payment:</strong> ${esc(methodLabel(o.paymentMethod))} (${esc(o.paymentStatus)})<br><strong>Status:</strong> ${esc(o.orderStatus)}${o.utr ? `<br><strong>UTR:</strong> ${esc(o.utr)}` : ""}${o.trackingId ? `<br><strong>India Post Tracking:</strong> ${esc(o.trackingId)}` : ""}</div></div>${o.deliveryCode ? `<div class="code-box"><div><strong>6-DIGIT DELIVERY VERIFICATION CODE</strong></div><div class="code-val">${esc(o.deliveryCode)}</div></div>` : ""}<div class="box"><strong>Deliver To:</strong><br>${esc(o.customer.name)} · ${esc(o.customer.phone)}${o.customer.email ? ` · ${esc(o.customer.email)}` : ""}<br>${esc(destination)} - ${esc(o.customer.pin)}${o.customer.notes ? `<br><em>Customer Note: ${esc(o.customer.notes)}</em>` : ""}</div><table><thead><tr><th>Item</th><th>Options</th><th>Qty</th><th>Unit Price</th><th>Amount</th></tr></thead><tbody>${o.items.map((i) => `<tr><td>${esc(i.name)}${i.note ? `<br><small>Note: ${esc(i.note)}</small>` : ""}</td><td>${esc(Object.entries(i.options || {}).map(([k, v]) => `${k}: ${v}`).join(", ") || "—")}</td><td>${i.qty}</td><td>${inr(i.price || 0)}</td><td>${inr((i.price || 0) * i.qty)}</td></tr>`).join("")}</tbody></table><div class="totals"><div>Subtotal: ${inr(o.subtotal)}</div><div>Delivery: ${o.delivery ? inr(o.delivery) : "Free"}</div><div style="font-size:18px;font-weight:800;color:#a64d69">Grand Total: ${inr(o.total)}</div></div><p style="margin-top:20px;font-size:12px;color:#777;text-align:center">Thank you for supporting handmade crochet in India · YARNICORN</p><button id="printBtn" type="button" style="padding:10px 20px;font-size:15px;cursor:pointer">Print Bill</button></body></html>`);
   w.document.close();
   w.document.getElementById("printBtn").addEventListener("click", () => w.print());
 });
@@ -426,8 +444,10 @@ async function loadSettings() {
     $("#s_announcement").value = s.announcement || "";
     const pm = s.paymentMethods || {};
     $("#pm_razorpay").checked = pm.razorpay !== false;
+    $("#pm_scanner").checked = pm.upiScanner !== false;
     $("#pm_cod").checked = pm.cod !== false;
     $("#pm_upi").checked = pm.upiOnDelivery !== false;
+    if ($("#qr_preview")) $("#qr_preview").src = s.upiQrUrl || "/assets/images/upi-qr.jpg";
     settingCategories = (s.categories || []).map((c) => ({ slug: c.slug, name: c.name }));
     renderSettingCategories();
     $("#rzStatus").textContent = s.razorpayEnabled ? "Connected" : "Not configured";
@@ -458,6 +478,17 @@ $("#addCategory").addEventListener("click", () => {
   if (settingCategories.some((c) => c.slug === slug)) { $("#sMsg").innerHTML = `<span class="error">Category already exists.</span>`; return; }
   settingCategories.push({ slug, name }); $("#newCategoryName").value = ""; renderSettingCategories();
 });
+$("#qr_file")?.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    const dataUrl = await resizePhoto(file);
+    const res = await api("/admin/upi-qr", { method: "POST", body: JSON.stringify({ image: dataUrl }) });
+    if ($("#qr_preview")) $("#qr_preview").src = res.upiQrUrl;
+    toast("UPI QR scanner updated");
+  } catch (err) { toast(err.message); }
+  e.target.value = "";
+});
 $("#sForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
@@ -467,7 +498,12 @@ $("#sForm").addEventListener("submit", async (e) => {
         whatsapp: $("#s_whatsapp").value, instagram: $("#s_instagram").value, email: $("#s_email").value,
         upiId: $("#s_upi").value, deliveryCharge: $("#s_delivery").value, freeThreshold: $("#s_free").value,
         announcement: $("#s_announcement").value, categories: settingCategories,
-        paymentMethods: { razorpay: $("#pm_razorpay").checked, cod: $("#pm_cod").checked, upiOnDelivery: $("#pm_upi").checked },
+        paymentMethods: {
+          razorpay: $("#pm_razorpay").checked,
+          upiScanner: $("#pm_scanner").checked,
+          cod: $("#pm_cod").checked,
+          upiOnDelivery: $("#pm_upi").checked,
+        },
       }),
     });
     settingCategories = result.settings.categories.map((c) => ({ slug: c.slug, name: c.name }));
@@ -504,7 +540,7 @@ async function loadStats() {
   $("#" + id)?.addEventListener(id === "orderSearch" ? "input" : "change", () => renderOrders(allOrders));
 });
 $("#exportCsv").addEventListener("click", () => {
-  const rows = [["Order", "Date", "Name", "Phone", "Email", "Method", "Payment Status", "Order Status", "Total"], ...allOrders.map((o) => [o.orderNo, o.createdAt, o.customer.name, o.customer.phone, o.customer.email, methodLabel(o.paymentMethod), o.paymentStatus, o.orderStatus, o.total])];
+  const rows = [["Order", "Date", "Name", "Phone", "Email", "Method", "Payment Status", "Order Status", "Delivery Code", "Tracking ID", "UTR", "Total"], ...allOrders.map((o) => [o.orderNo, o.createdAt, o.customer.name, o.customer.phone, o.customer.email, methodLabel(o.paymentMethod), o.paymentStatus, o.orderStatus, o.deliveryCode || "", o.trackingId || "", o.utr || "", o.total])];
   const csv = rows.map((r) => r.map((v) => `"${String(v ?? "").replaceAll('"', '""')}"`).join(",")).join("\n");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "yarnicorn-orders.csv"; a.click(); URL.revokeObjectURL(a.href);
 });

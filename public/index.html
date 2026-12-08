@@ -20,7 +20,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/styles.css?v=4">
+<link rel="stylesheet" href="/styles.css?v=5">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <script type="application/ld+json" id="storeSchema"></script>
 <script type="application/ld+json" id="productSchema"></script>
@@ -34,6 +34,7 @@
     <a class="logo" href="#top"><span aria-hidden="true">✿</span> YARNICORN</a>
     <nav class="nav" id="nav" aria-label="Main"></nav>
     <div class="head-actions">
+      <button class="btn small ghost account-btn" id="accountBtn" aria-label="Account">👤 Login</button>
       <button class="icon-btn" id="searchBtn" aria-label="Search products" aria-expanded="false" aria-controls="headerSearch" title="Search">⌕</button>
       <button class="icon-btn wishlist-btn" id="wishlistBtn" aria-label="Open wishlist">♡ <span class="count" id="wishlistCount" aria-live="polite">0</span></button>
       <button class="cart-btn" id="cartBtn" aria-label="Open cart">🛍️ <span class="cart-label">Cart</span> <span class="count" id="cartCount" aria-live="polite">0</span></button>
@@ -207,6 +208,11 @@
   <div id="quickBody"></div>
 </dialog>
 
-<script src="/app.js?v=4"></script>
+<dialog class="quick-view auth-dialog" id="authDialog" aria-labelledby="authTitle">
+  <button class="icon-btn modal-close" id="authClose" aria-label="Close login">✕</button>
+  <div id="authBody"></div>
+</dialog>
+
+<script src="/app.js?v=5"></script>
 </body>
 </html>

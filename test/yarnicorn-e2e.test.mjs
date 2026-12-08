@@ -57,6 +57,18 @@ function makeMailer() {
   };
 }
 
+async function registerCustomer(handler, { name = "Ananya Sharma", phone = "9876543210", email = "ananya@example.com", password = "secret-password" } = {}) {
+  const regRes = await handler(new Request("https://shop.test/api/auth/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name, phone, email, password }),
+  }));
+  assert.equal(regRes.status, 201);
+  const regData = await regRes.json();
+  assert.ok(regData.token);
+  return regData.token;
+}
+
 test("Product search filters by keyword, category, and excludes inactive products", async () => {
   const restore = setupEnv();
   try {
@@ -94,6 +106,16 @@ test("COD & UPI on Delivery orders deduct inventory, prevent duplicates, and res
       state: "Karnataka",
     };
 
+    // Unauthenticated order is rejected (compulsory login)
+    const unauthRes = await handler(new Request("https://shop.test/api/order", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ customer, items: [{ id: "p_sunflower", qty: 1 }], paymentMethod: "cod" }),
+    }));
+    assert.equal(unauthRes.status, 401);
+
+    const custToken = await registerCustomer(handler, { name: customer.name, phone: customer.phone, email: customer.email });
+
     // Place COD order with idempotencyKey
     const orderBody = {
       customer,
@@ -103,7 +125,7 @@ test("COD & UPI on Delivery orders deduct inventory, prevent duplicates, and res
     };
     const codRes = await handler(new Request("https://shop.test/api/order", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-customer-token": custToken },
       body: JSON.stringify(orderBody),
     }));
     assert.equal(codRes.status, 201);
@@ -112,11 +134,12 @@ test("COD & UPI on Delivery orders deduct inventory, prevent duplicates, and res
     assert.equal(codOrder.paymentStatus, "Pending");
     assert.equal(codOrder.orderStatus, "Confirmed");
     assert.equal(codOrder.stockReduced, true);
+    assert.match(codOrder.deliveryCode, /^\d{6}$/);
 
     // Duplicate retry with same idempotencyKey returns same order
     const dupRes = await handler(new Request("https://shop.test/api/order", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-customer-token": custToken },
       body: JSON.stringify(orderBody),
     }));
     assert.equal(dupRes.status, 200);
@@ -151,22 +174,46 @@ test("COD & UPI on Delivery orders deduct inventory, prevent duplicates, and res
     const pRestored = await (await handler(new Request("https://shop.test/api/products"))).json();
     assert.equal(pRestored.products.find((p) => p.id === "p_sunflower").stock, 15);
 
-    // UPI on Delivery order
+    // UPI QR Scanner order + UTR submission + Admin India Post trackingId
     const upiRes = await handler(new Request("https://shop.test/api/order", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-customer-token": custToken },
       body: JSON.stringify({
         customer,
         items: [{ id: "p_keychain", qty: 1 }],
-        paymentMethod: "upi_on_delivery",
+        paymentMethod: "upi_scanner",
         idempotencyKey: "idem_upi_002",
       }),
     }));
     assert.equal(upiRes.status, 201);
     const { order: upiOrder } = await upiRes.json();
-    assert.equal(upiOrder.paymentMethod, "upi_on_delivery");
+    assert.equal(upiOrder.paymentMethod, "upi_scanner");
     assert.equal(upiOrder.paymentStatus, "Pending");
-    assert.equal(upiOrder.orderStatus, "Confirmed");
+    assert.match(upiOrder.deliveryCode, /^\d{6}$/);
+
+    const utrRes = await handler(new Request("https://shop.test/api/order/utr", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-customer-token": custToken },
+      body: JSON.stringify({ orderNo: upiOrder.orderNo, utr: "412345678901" }),
+    }));
+    assert.equal(utrRes.status, 200);
+    assert.equal((await utrRes.json()).order.utr, "412345678901");
+
+    const trackUpdateRes = await handler(new Request("https://shop.test/api/admin/order", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-token": adminToken },
+      body: JSON.stringify({ orderNo: upiOrder.orderNo, trackingId: "EA123456789IN" }),
+    }));
+    assert.equal(trackUpdateRes.status, 200);
+    assert.equal((await trackUpdateRes.json()).order.trackingId, "EA123456789IN");
+
+    const myOrdersRes = await handler(new Request("https://shop.test/api/my-orders", {
+      headers: { "x-customer-token": custToken },
+    }));
+    assert.equal(myOrdersRes.status, 200);
+    const { orders: myOrders } = await myOrdersRes.json();
+    assert.equal(myOrders.length, 2);
+    assert.equal(myOrders[0].trackingId, "EA123456789IN");
   } finally { restore(); }
 });
 
@@ -185,9 +232,10 @@ test("Razorpay payment verification & webhook reject invalid signatures and proc
     const mailer = makeMailer();
     const handler = createApiHandler(() => store, { sendEmail: mailer.sendEmail });
 
+    const custToken = await registerCustomer(handler, { name: "Rohan Verma", phone: "9812345678", email: "rzp@example.com" });
     const orderRes = await handler(new Request("https://shop.test/api/order", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-customer-token": custToken },
       body: JSON.stringify({
         customer: {
           name: "Rohan Verma", phone: "9812345678", email: "rzp@example.com",

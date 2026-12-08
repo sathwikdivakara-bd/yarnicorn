@@ -10,9 +10,16 @@ const ls = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } },
 };
 async function api(path, opts = {}) {
-  const r = await fetch("/api" + path, { headers: { "content-type": "application/json" }, ...opts });
+  const headers = { "content-type": "application/json", ...(opts.headers || {}) };
+  if (S?.authToken) headers["x-customer-token"] = S.authToken;
+  const r = await fetch("/api" + path, { ...opts, headers });
   let d = {};
   try { d = await r.json(); } catch { /* ignore */ }
+  if (r.status === 401 && S?.authToken && !path.startsWith("/auth/")) {
+    S.authToken = ""; S.user = null;
+    ls.set("yc_auth", null);
+    renderAccountBtn();
+  }
   if (!r.ok) { const e = new Error(d.error || "Something went wrong"); e.status = r.status; throw e; }
   return d;
 }
@@ -22,13 +29,21 @@ function newId(prefix = "yc") {
 }
 
 /* ---------- state ---------- */
+const savedAuth = ls.get("yc_auth", null);
 const S = {
   products: [], cats: [], cat: "all", collection: "", loaded: false, failed: false,
   settings: {
     whatsapp: "919035656708", instagram: "", email: "hello@yarnicorn.in", upiId: "7975370066@ybl",
+    upiQrUrl: "/assets/images/upi-qr.jpg",
     deliveryCharge: 60, freeThreshold: 999, razorpayEnabled: false,
-    paymentMethods: { razorpay: true, cod: true, upiOnDelivery: true }, featuredProductIds: [],
+    paymentMethods: { razorpay: true, upiScanner: true, cod: true, upiOnDelivery: true }, featuredProductIds: [],
   },
+  authToken: savedAuth?.token || "",
+  user: savedAuth?.user || null,
+  authMode: "login",
+  authErr: "",
+  pendingAction: null,
+  myOrders: [],
   sel: {}, cart: ls.get("yc_cart", []),
   wishlist: ls.get("yc_wishlist", []),
   view: "cart", form: ls.get("yc_form", {}), order: null, rz: null, msg: "", busy: false, formErr: "",
@@ -36,7 +51,7 @@ const S = {
   locations: [], locationMessage: "", pinLookup: 0, deepLinkHandled: false,
   searchResults: [], searchOpenIndex: -1,
   idempotencyKey: "",
-  paymentMethod: "razorpay",
+  paymentMethod: "upi_scanner",
 };
 if (!Array.isArray(S.wishlist)) S.wishlist = [];
 
@@ -161,13 +176,14 @@ function availablePaymentMethods() {
   const pm = S.settings.paymentMethods || {};
   const list = [];
   if (pm.razorpay !== false && S.settings.razorpayEnabled) list.push("razorpay");
+  if (pm.upiScanner !== false) list.push("upi_scanner");
   if (pm.cod !== false) list.push("cod");
   if (pm.upiOnDelivery !== false) list.push("upi_on_delivery");
   return list;
 }
 function chooseDefaultPaymentMethod() {
   const avail = availablePaymentMethods();
-  if (!avail.includes(S.paymentMethod)) S.paymentMethod = avail[0] || "cod";
+  if (!avail.includes(S.paymentMethod)) S.paymentMethod = avail[0] || "upi_scanner";
 }
 
 function applySettings() {
@@ -332,20 +348,22 @@ function addToCart(p, sel) {
   return true;
 }
 function toggleWishlist(productId) {
-  const exists = S.wishlist.includes(productId);
-  S.wishlist = exists ? S.wishlist.filter((id) => id !== productId) : [...S.wishlist, productId];
-  saveWishlist(); renderGrid(); renderCount();
-  toast(exists ? "Removed from wishlist" : "Saved to wishlist ♥");
-  if (isOpen() && S.view === "wishlist") renderDrawer();
-  if ($("#quickView").open && S.quickId) {
-    const qwish = $("#quickBody [data-qwish]");
-    if (qwish && S.quickId === productId) {
-      const saved = S.wishlist.includes(productId);
-      qwish.classList.toggle("saved", saved); qwish.setAttribute("aria-pressed", String(saved));
-      qwish.textContent = saved ? "♥" : "♡";
+  requireCustomerAuth(() => {
+    const exists = S.wishlist.includes(productId);
+    S.wishlist = exists ? S.wishlist.filter((id) => id !== productId) : [...S.wishlist, productId];
+    saveWishlist(); renderGrid(); renderCount();
+    toast(exists ? "Removed from wishlist" : "Saved to wishlist ♥");
+    if (isOpen() && S.view === "wishlist") renderDrawer();
+    if ($("#quickView").open && S.quickId) {
+      const qwish = $("#quickBody [data-qwish]");
+      if (qwish && S.quickId === productId) {
+        const saved = S.wishlist.includes(productId);
+        qwish.classList.toggle("saved", saved); qwish.setAttribute("aria-pressed", String(saved));
+        qwish.textContent = saved ? "♥" : "♡";
+      }
+      renderQuickRecommendations(pById(S.quickId));
     }
-    renderQuickRecommendations(pById(S.quickId));
-  }
+  });
 }
 function addWishlistProduct(productId, qty = 1) {
   const product = pById(productId); if (!product) return false;
@@ -556,6 +574,13 @@ $("#quickBody").addEventListener("click", (e) => {
     }
     return;
   }
+  const qCustom = e.target.closest("[data-qcustom]");
+  if (qCustom) {
+    e.preventDefault();
+    const href = qCustom.getAttribute("href");
+    requireCustomerAuth(() => { window.open(href, "_blank", "noopener"); });
+    return;
+  }
   const recCard = e.target.closest("#quickRecs .card");
   if (recCard) {
     const act = e.target.closest("[data-act]"), rp = pById(recCard.dataset.id);
@@ -582,9 +607,20 @@ $("#quickBody").addEventListener("input", (e) => {
 const isOpen = () => $("#drawer").classList.contains("on");
 let drawerReturnFocus = null;
 function openDrawer(view) {
-  S.view = view || "cart"; S.msg = ""; S.formErr = "";
+  const target = view || "cart";
+  if ((target === "wishlist" || target === "checkout" || target === "orders") && !S.authToken) {
+    requireCustomerAuth(() => openDrawer(target));
+    return;
+  }
+  S.view = target; S.msg = ""; S.formErr = "";
   if (S.view === "checkout" && !S.cart.length) S.view = "cart";
   if (S.view === "checkout" && !S.idempotencyKey) S.idempotencyKey = newId("idem");
+  if (S.view === "checkout" && S.user) {
+    if (!S.form.name) S.form.name = S.user.name || "";
+    if (!S.form.phone) S.form.phone = S.user.phone || "";
+    if (!S.form.email) S.form.email = S.user.email || "";
+    ls.set("yc_form", S.form);
+  }
   drawerReturnFocus = document.activeElement;
   renderDrawer();
   $("#drawer").classList.add("on"); $("#overlay").classList.add("on");
@@ -647,13 +683,27 @@ function renderDrawer() {
       ${fld("notes", "Notes (optional)", `<textarea id="f_notes" name="notes" rows="2" maxlength="300">${v("notes")}</textarea>`)}
       <div class="field"><label>Payment method</label><div class="pay-methods">
         ${availPay.includes("razorpay") ? `<label class="pay-option${S.paymentMethod === "razorpay" ? " selected" : ""}"><input type="radio" name="paymentMethod" value="razorpay" ${S.paymentMethod === "razorpay" ? "checked" : ""}><div><strong>Online Payment (Razorpay)</strong><small>UPI, Debit/Credit cards, Net banking &amp; Wallets</small></div></label>` : ""}
-        ${availPay.includes("cod") ? `<label class="pay-option${S.paymentMethod === "cod" ? " selected" : ""}"><input type="radio" name="paymentMethod" value="cod" ${S.paymentMethod === "cod" ? "checked" : ""}><div><strong>Cash on Delivery</strong><small>Pay in cash when your order is delivered</small></div></label>` : ""}
+        ${availPay.includes("upi_scanner") ? `<label class="pay-option${S.paymentMethod === "upi_scanner" ? " selected" : ""}"><input type="radio" name="paymentMethod" value="upi_scanner" ${S.paymentMethod === "upi_scanner" ? "checked" : ""}><div><strong>UPI QR Scanner (Prepaid)</strong><small>Scan our PhonePe / GPay / Paytm QR and confirm on WhatsApp</small></div></label>` : ""}
+        ${availPay.includes("cod") ? `<label class="pay-option${S.paymentMethod === "cod" ? " selected" : ""}"><input type="radio" name="paymentMethod" value="cod" ${S.paymentMethod === "cod" ? "checked" : ""}><div><strong>Cash on Delivery</strong><small>Pay in cash when your order is delivered (local delivery)</small></div></label>` : ""}
         ${availPay.includes("upi_on_delivery") ? `<label class="pay-option${S.paymentMethod === "upi_on_delivery" ? " selected" : ""}"><input type="radio" name="paymentMethod" value="upi_on_delivery" ${S.paymentMethod === "upi_on_delivery" ? "checked" : ""}><div><strong>UPI on Delivery</strong><small>Place your order now and pay via UPI when delivered</small></div></label>` : ""}
       </div></div>
       ${sumBox(t)}<div class="msg" id="formErr" ${S.formErr ? "" : "hidden"}>${esc(S.formErr)}</div>
       <div class="stack"><button class="btn primary" type="submit" id="placeBtn" ${S.busy ? "disabled" : ""}>${S.paymentMethod === "razorpay" ? "Place order & pay" : "Confirm order"}</button><button class="btn ghost" type="button" data-d="cart">Back to cart</button></div></form>`;
     renderPincodeLocations();
     if (/^\d{6}$/.test(String(f.pin || "")) && !S.locations.length && !S.locationMessage) queuePincodeLookup(f.pin, true);
+  } else if (S.view === "orders") {
+    title.textContent = "My Orders";
+    if (!S.myOrders.length) {
+      body.innerHTML = `<p class="muted" style="text-align:center;margin:2rem 0">You haven't placed any orders yet. 🧶</p><button type="button" class="btn primary" style="width:100%" data-d="close">Browse the shop</button>`;
+    } else {
+      body.innerHTML = S.myOrders.map((o) => `<div class="my-order-card">
+        <div class="row" style="justify-content:space-between"><strong>${esc(o.orderNo)}</strong><span class="pill ${esc(o.paymentStatus)}">${esc(o.paymentStatus)}</span></div>
+        <div class="muted" style="margin:.25rem 0">Status: <strong>${esc(o.orderStatus)}</strong> · Total: <strong>${inr(o.total)}</strong></div>
+        ${o.deliveryCode ? `<div>6-Digit Delivery Code: <strong style="color:var(--accent);letter-spacing:2px">${esc(o.deliveryCode)}</strong></div>` : ""}
+        ${o.trackingId ? `<div>India Post Tracking: <strong>${esc(o.trackingId)}</strong></div>` : ""}
+        <div class="muted" style="margin-top:.25rem">${o.items.map((i) => `${esc(i.name)} × ${i.qty}`).join(", ")}</div>
+      </div>`).join("") + `<button type="button" class="btn ghost" style="width:100%" data-d="close">Back to shop</button>`;
+    }
   } else {
     renderDone(body, title);
   }
@@ -663,16 +713,64 @@ function renderDone(body, title) {
   title.textContent = "Order confirmed";
   const destination = [o.customer.address, o.customer.locality, o.customer.district, o.customer.state].filter(Boolean).join(", ");
   const st = S.settings, paid = o.paymentStatus === "Paid";
-  const methodLabel = o.paymentMethod === "cod" ? "Cash on Delivery" : o.paymentMethod === "upi_on_delivery" ? "UPI on Delivery" : "Razorpay";
-  const wa = `https://wa.me/${st.whatsapp}?text=${encodeURIComponent(`Hi YARNICORN! I placed order ${o.orderNo} (${methodLabel}) for ${inr(o.total)}. Name: ${o.customer.name}, Phone: ${o.customer.phone}.`)}`;
+  const methodLabel = o.paymentMethod === "cod" ? "Cash on Delivery" : o.paymentMethod === "upi_on_delivery" ? "UPI on Delivery" : o.paymentMethod === "upi_scanner" ? "UPI QR Scanner" : "Razorpay";
+  const itemSummary = o.items.map((i) => `${i.name} (${optionsText(i.options || { Colour: i.color })}) x${i.qty}`).join(", ");
+  const waMsg = [
+    `Hi YARNICORN! Please confirm my order:`,
+    `Order: ${o.orderNo}`,
+    `Name: ${o.customer.name} (${o.customer.phone})`,
+    `Items: ${itemSummary}`,
+    `Total: ${inr(o.total)} (${methodLabel})`,
+    o.utr ? `UPI UTR: ${o.utr}` : "",
+    o.deliveryCode ? `Delivery Code: ${o.deliveryCode}` : "",
+    `Address: ${destination} - ${o.customer.pin}`,
+  ].filter(Boolean).join("\n");
+  const wa = `https://wa.me/${st.whatsapp}?text=${encodeURIComponent(waMsg)}`;
+  const upiLink = `upi://pay?pa=${encodeURIComponent(st.upiId)}&pn=${encodeURIComponent("YARNICORN")}&am=${o.total}&cu=INR&tn=${encodeURIComponent("Order " + o.orderNo)}`;
+  const qrSrc = st.upiQrUrl || "/assets/images/upi-qr.jpg";
   let pay = "";
-  if (!paid && o.paymentMethod === "razorpay" && S.rz) pay = `<button type="button" class="btn primary" style="width:100%" data-d="paynow">Pay ${inr(o.total)} now</button>`;
-  else if (o.paymentMethod === "cod") pay = `<div class="msg">Pay <strong>${inr(o.total)}</strong> in cash on delivery.</div>`;
-  else if (o.paymentMethod === "upi_on_delivery") pay = `<div class="msg">Pay <strong>${inr(o.total)}</strong> via UPI when your order is delivered.</div>`;
-  body.innerHTML = `<div class="done"><div class="big-emoji">${paid ? "🎉" : "🧶"}</div><h3>Order ${esc(o.orderNo)}</h3><p>Thank you for supporting handmade! Your order is being prepared with love.</p></div>${S.msg ? `<div class="msg">${esc(S.msg)}</div>` : ""}<div class="box">${o.items.map((i) => `<div class="row" style="justify-content:space-between"><span>${esc(i.emoji)} ${esc(i.name)} (${esc(optionsText(i.options || { Colour: i.color }))}) × ${i.qty}</span><span>${inr(i.price * i.qty)}</span></div>`).join("")}<div class="sum"><div><span>Delivery</span><span>${o.delivery ? inr(o.delivery) : "Free"}</span></div><div class="total"><span>Total</span><span>${inr(o.total)}</span></div></div></div><div class="box"><strong>Delivering to</strong><br>${esc(o.customer.name)}, ${esc(o.customer.phone)}<br>${esc(destination)} - ${esc(o.customer.pin)}</div><p>Method: <strong>${esc(methodLabel)}</strong> · Payment: <span class="pill ${esc(o.paymentStatus)}">${esc(o.paymentStatus)}</span></p>${pay}<div class="stack" style="margin-top:.8rem"><a class="btn wa" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp Support</a><button type="button" class="btn ghost" data-d="close">Continue shopping</button></div>`;
+  if (!paid && o.paymentMethod === "razorpay" && S.rz) {
+    pay = `<button type="button" class="btn primary" style="width:100%" data-d="paynow">Pay ${inr(o.total)} now</button>`;
+  } else if (!paid && o.paymentMethod === "upi_scanner") {
+    pay = `<div class="qr-box">
+      <strong>Scan &amp; Pay ${inr(o.total)}</strong>
+      <img src="${esc(qrSrc)}" alt="YARNICORN UPI QR Scanner">
+      <p class="hint">UPI ID: <strong>${esc(st.upiId)}</strong> · Note: ${esc(o.orderNo)}</p>
+      <a class="btn primary" style="width:100%;margin-top:.5rem" href="${esc(upiLink)}">Open UPI App to Pay</a>
+      <div class="row" style="margin-top:.7rem"><input id="utrInput" placeholder="Enter 12-digit UPI UTR / Ref ID" maxlength="32" value="${esc(o.utr || "")}" aria-label="UPI Transaction ID"><button type="button" class="btn small ghost" id="saveUtrBtn">Save UTR</button></div>
+      ${o.utr ? `<p class="hint" style="color:var(--ok);margin-top:.35rem">UTR saved: <strong>${esc(o.utr)}</strong></p>` : ""}
+    </div>`;
+  } else if (o.paymentMethod === "cod") {
+    pay = `<div class="msg">Pay <strong>${inr(o.total)}</strong> in cash on delivery.</div>`;
+  } else if (o.paymentMethod === "upi_on_delivery") {
+    pay = `<div class="msg">Pay <strong>${inr(o.total)}</strong> via UPI when your order is delivered.</div>`;
+  }
+  const codeBox = o.deliveryCode ? `<div class="delivery-code-box">
+    <div class="muted" style="font-size:.8rem;font-weight:800">YOUR 6-DIGIT DELIVERY CODE</div>
+    <div class="delivery-code-value">${esc(o.deliveryCode)}</div>
+    <small class="muted">Share this code with the delivery person to verify your parcel.</small>
+  </div>` : "";
+  const waConfirmBox = `<div class="wa-confirm-box">
+    <strong>Confirm Your Order on WhatsApp</strong>
+    <p class="hint" style="margin:.25rem 0 .6rem">Tap below to send your order details${!paid && o.paymentMethod === "upi_scanner" ? " &amp; payment screenshot" : ""} to YARNICORN on WhatsApp.</p>
+    <a class="btn wa" style="width:100%" href="${esc(wa)}" target="_blank" rel="noopener">💬 Confirm Order on WhatsApp</a>
+  </div>`;
+  body.innerHTML = `<div class="done"><div class="big-emoji">${paid ? "🎉" : "🧶"}</div><h3>Order ${esc(o.orderNo)}</h3><p>Thank you for supporting handmade! Your order is being prepared with love.</p></div>${S.msg ? `<div class="msg">${esc(S.msg)}</div>` : ""}${codeBox}${pay}${waConfirmBox}<div class="box">${o.items.map((i) => `<div class="row" style="justify-content:space-between"><span>${esc(i.emoji)} ${esc(i.name)} (${esc(optionsText(i.options || { Colour: i.color }))}) × ${i.qty}</span><span>${inr(i.price * i.qty)}</span></div>`).join("")}<div class="sum"><div><span>Delivery</span><span>${o.delivery ? inr(o.delivery) : "Free"}</span></div><div class="total"><span>Total</span><span>${inr(o.total)}</span></div></div></div><div class="box"><strong>Delivering to</strong><br>${esc(o.customer.name)}, ${esc(o.customer.phone)}<br>${esc(destination)} - ${esc(o.customer.pin)}</div><p>Method: <strong>${esc(methodLabel)}</strong> · Payment: <span class="pill ${esc(o.paymentStatus)}">${esc(o.paymentStatus)}</span></p><div class="stack" style="margin-top:.8rem"><button type="button" class="btn ghost" data-d="close">Continue shopping</button></div>`;
 }
 
 $("#drawerBody").addEventListener("click", async (e) => {
+  if (e.target.id === "saveUtrBtn" && S.order) {
+    const utr = String($("#utrInput")?.value || "").trim();
+    if (!utr) { toast("Enter your UPI Transaction / UTR ID"); return; }
+    try {
+      e.target.disabled = true;
+      const res = await api("/order/utr", { method: "POST", body: JSON.stringify({ orderNo: S.order.orderNo, utr }) });
+      S.order = res.order;
+      toast("UTR saved!");
+      renderDrawer();
+    } catch (err) { toast(err.message); e.target.disabled = false; }
+    return;
+  }
   const wish = e.target.closest("[data-w]");
   if (wish) {
     if (wish.dataset.w === "remove") toggleWishlist(wish.dataset.id);
@@ -692,7 +790,7 @@ $("#drawerBody").addEventListener("click", async (e) => {
   else if (a === "minus" && l) { l.qty = Math.max(1, l.qty - 1); saveCart(); renderDrawer(); renderCount(); renderGrid(); }
   else if (a === "plus" && l) { const p = pById(l.id); if (p && inCart(p.id) < p.stock) l.qty++; else toast("That is all we have in stock"); saveCart(); renderDrawer(); renderCount(); renderGrid(); }
   else if (a === "del" && l) { S.cart.splice(i, 1); saveCart(); renderDrawer(); renderCount(); renderGrid(); }
-  else if (a === "checkout") { S.view = "checkout"; S.formErr = ""; S.idempotencyKey = newId("idem"); renderDrawer(); }
+  else if (a === "checkout") { openDrawer("checkout"); }
   else if (a === "cart") { S.view = "cart"; renderDrawer(); }
   else if (a === "paynow") { S.msg = ""; startRazorpay(); }
 });
@@ -821,11 +919,103 @@ $("#trackForm").addEventListener("submit", async (e) => {
     const norm = o.orderStatus === "Placed" ? "Order Placed" : o.orderStatus;
     const idx = TRACK_STEPS.indexOf(norm);
     const stepsHtml = norm === "Cancelled" ? `<div class="track-steps"><span class="track-step" style="background:var(--danger-bg);color:var(--danger)">Cancelled</span></div>` : `<div class="track-steps">${TRACK_STEPS.map((st, i) => `<span class="track-step ${i < idx ? "done" : i === idx ? "current" : ""}">${esc(st)}</span>`).join("")}</div>`;
-    out.innerHTML = `<div class="box"><strong>${esc(o.orderNo)}</strong> · <span class="pill ${esc(o.paymentStatus)}">${esc(o.paymentStatus)}</span>${stepsHtml}<div>${o.items.map((i) => `${esc(i.name)}${i.options ? ` (${esc(optionsText(i.options))})` : ""} × ${i.qty}`).join(", ")}</div><div>Total: <strong>${inr(o.total)}</strong></div></div>`;
+    out.innerHTML = `<div class="box"><strong>${esc(o.orderNo)}</strong> · <span class="pill ${esc(o.paymentStatus)}">${esc(o.paymentStatus)}</span>${stepsHtml}${o.deliveryCode ? `<div>6-Digit Delivery Code: <strong style="color:var(--accent);letter-spacing:2px">${esc(o.deliveryCode)}</strong></div>` : ""}${o.trackingId ? `<div>India Post Tracking: <strong>${esc(o.trackingId)}</strong></div>` : ""}<div>${o.items.map((i) => `${esc(i.name)}${i.options ? ` (${esc(optionsText(i.options))})` : ""} × ${i.qty}`).join(", ")}</div><div>Total: <strong>${inr(o.total)}</strong></div></div>`;
   } catch (err) { out.textContent = err.message; }
 });
 
+/* ---------- Customer Auth & Custom Order Gate ---------- */
+function renderAccountBtn() {
+  const btn = $("#accountBtn");
+  if (!btn) return;
+  btn.textContent = S.user ? `👤 ${S.user.name.split(" ")[0]}` : "👤 Login";
+}
+function requireCustomerAuth(action) {
+  if (S.authToken && S.user) { action(); return; }
+  S.pendingAction = action;
+  S.authErr = "";
+  openAuthDialog();
+}
+function openAuthDialog() {
+  renderAuthDialog();
+  if (!$("#authDialog").open) $("#authDialog").showModal();
+}
+function renderAuthDialog() {
+  const body = $("#authBody");
+  if (!body) return;
+  if (S.authToken && S.user) {
+    body.innerHTML = `<h2 id="authTitle">Hi, ${esc(S.user.name)}</h2>
+      <p class="muted">${esc(S.user.phone)} · ${esc(S.user.email)}</p>
+      <div class="stack" style="margin-top:1rem">
+        <button type="button" class="btn primary" id="openMyOrdersBtn">View My Orders</button>
+        <button type="button" class="btn ghost" id="customerLogoutBtn">Log out</button>
+      </div>`;
+    return;
+  }
+  const isReg = S.authMode === "register";
+  body.innerHTML = `<h2 id="authTitle">${isReg ? "Create your account" : "Login to YARNICORN"}</h2>
+    <p class="hint">Login is required for Wishlist, Orders &amp; Custom Orders.</p>
+    <div class="auth-tabs">
+      <button type="button" class="btn small ${!isReg ? "primary" : "ghost"}" data-auth-mode="login">Login</button>
+      <button type="button" class="btn small ${isReg ? "primary" : "ghost"}" data-auth-mode="register">Sign Up</button>
+    </div>
+    <form id="authForm">
+      ${isReg ? `<div class="field"><label for="a_name">Full name</label><input id="a_name" name="name" required maxlength="80"></div>
+      <div class="field"><label for="a_phone">Phone (10 digits)</label><input id="a_phone" name="phone" inputmode="numeric" required maxlength="14"></div>
+      <div class="field"><label for="a_email">Email</label><input id="a_email" name="email" type="email" required maxlength="120"></div>`
+      : `<div class="field"><label for="a_id">Phone or Email</label><input id="a_id" name="identifier" required maxlength="120"></div>`}
+      <div class="field"><label for="a_pass">Password (min 6 chars)</label><input id="a_pass" name="password" type="password" required minlength="6" maxlength="100"></div>
+      <div class="msg" id="authErr" ${S.authErr ? "" : "hidden"}>${esc(S.authErr)}</div>
+      <button type="submit" class="btn primary" style="width:100%" id="authSubmitBtn">${isReg ? "Create account & continue" : "Login & continue"}</button>
+    </form>`;
+}
+$("#accountBtn")?.addEventListener("click", openAuthDialog);
+$("#authClose")?.addEventListener("click", () => $("#authDialog").close());
+$("#authDialog")?.addEventListener("click", (e) => { if (e.target === $("#authDialog")) $("#authDialog").close(); });
+$("#authBody")?.addEventListener("click", async (e) => {
+  const modeBtn = e.target.closest("[data-auth-mode]");
+  if (modeBtn) { S.authMode = modeBtn.dataset.authMode; S.authErr = ""; renderAuthDialog(); return; }
+  if (e.target.id === "customerLogoutBtn") {
+    S.authToken = ""; S.user = null; S.myOrders = []; ls.set("yc_auth", null);
+    renderAccountBtn(); $("#authDialog").close(); toast("Logged out"); return;
+  }
+  if (e.target.id === "openMyOrdersBtn") {
+    $("#authDialog").close();
+    try { const res = await api("/my-orders"); S.myOrders = res.orders || []; } catch { S.myOrders = []; }
+    openDrawer("orders");
+  }
+});
+$("#authBody")?.addEventListener("submit", async (e) => {
+  if (e.target.id !== "authForm") return;
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const payload = Object.fromEntries(fd.entries());
+  const btn = $("#authSubmitBtn");
+  if (btn) btn.disabled = true;
+  S.authErr = "";
+  try {
+    const res = await api(S.authMode === "register" ? "/auth/register" : "/auth/login", {
+      method: "POST", body: JSON.stringify(payload),
+    });
+    S.authToken = res.token; S.user = res.user;
+    ls.set("yc_auth", { token: res.token, user: res.user });
+    renderAccountBtn();
+    $("#authDialog").close();
+    toast(`Welcome, ${res.user.name.split(" ")[0]}! 🧶`);
+    const next = S.pendingAction; S.pendingAction = null;
+    if (typeof next === "function") next();
+  } catch (err) {
+    S.authErr = err.message;
+    renderAuthDialog();
+  }
+});
+$("#customWa")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  const href = $("#customWa").getAttribute("href");
+  requireCustomerAuth(() => { window.open(href, "_blank", "noopener"); });
+});
+
 /* ---------- start ---------- */
+renderAccountBtn();
 renderCount();
 load();
 setInterval(load, 300000);

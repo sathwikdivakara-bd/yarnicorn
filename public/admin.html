@@ -117,6 +117,7 @@
         <select id="methodFilter" aria-label="Filter by payment method">
           <option value="">All methods</option>
           <option value="razorpay">Razorpay</option>
+          <option value="upi_scanner">UPI QR Scanner</option>
           <option value="cod">Cash on Delivery</option>
           <option value="upi_on_delivery">UPI on Delivery</option>
         </select>
@@ -195,8 +196,16 @@
             <strong>Available Payment Methods:</strong>
             <div class="row" style="flex-wrap:wrap;margin-top:.4rem;">
               <label><input id="pm_razorpay" type="checkbox" style="width:auto"> Razorpay Online</label>
+              <label><input id="pm_scanner" type="checkbox" style="width:auto"> UPI QR Scanner (Prepaid)</label>
               <label><input id="pm_cod" type="checkbox" style="width:auto"> Cash on Delivery (COD)</label>
               <label><input id="pm_upi" type="checkbox" style="width:auto"> UPI on Delivery</label>
+            </div>
+          </div>
+          <div class="full">
+            <label for="qr_file">Personal UPI QR Scanner Image (PhonePe / GPay / Paytm)</label>
+            <div class="row" style="flex-wrap:wrap;margin-top:.35rem;align-items:center">
+              <img id="qr_preview" src="/assets/images/upi-qr.jpg" alt="UPI QR Preview" style="width:88px;height:88px;object-fit:contain;border-radius:10px;border:1px solid var(--stitch);background:#fff">
+              <input id="qr_file" type="file" accept="image/jpeg,image/png,image/webp" style="max-width:280px">
             </div>
           </div>
           <div class="full">

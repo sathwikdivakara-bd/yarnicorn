@@ -31,11 +31,12 @@ const DEF_SETTINGS = {
   instagram: "https://instagram.com/yarnicorn",
   email: "hello@yarnicorn.in",
   upiId: "7975370066@ybl",
+  upiQrUrl: "/assets/images/upi-qr.jpg",
   deliveryCharge: 60,
   freeThreshold: 999,
   announcement: "",
   categories: DEFAULT_CATEGORIES,
-  paymentMethods: { razorpay: true, cod: true, upiOnDelivery: true },
+  paymentMethods: { razorpay: true, upiScanner: true, cod: true, upiOnDelivery: true },
   featuredProductIds: [],
 };
 
@@ -145,11 +146,47 @@ function requireAdmin(req) {
   if (!data.exp || data.exp < Date.now()) bad(401, "Session expired. Please log in again");
 }
 
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(String(password), salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+}
+function verifyPassword(password, stored) {
+  const [salt, expected] = String(stored || "").split(":");
+  if (!salt || !expected) return false;
+  const actual = crypto.scryptSync(String(password), salt, 64).toString("hex");
+  return safeEq(actual, expected);
+}
+function makeCustomerToken(user) {
+  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  const payload = Buffer.from(JSON.stringify({
+    type: "customer",
+    phone: user.phone,
+    email: user.email,
+    name: user.name,
+    exp: Date.now() + 30 * 24 * 3600 * 1000,
+  })).toString("base64url");
+  return `${payload}.${sign(payload)}`;
+}
+function requireCustomer(req) {
+  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  const token = req.headers.get("x-customer-token") || "";
+  const [payload, sig] = token.split(".");
+  if (!payload || !sig || !safeEq(sig, sign(payload))) bad(401, "Please log in to continue");
+  let data;
+  try { data = JSON.parse(Buffer.from(payload, "base64url").toString()); } catch { bad(401, "Please log in to continue"); }
+  if (data.type !== "customer" || !data.phone || !data.exp || data.exp < Date.now()) {
+    bad(401, "Session expired. Please log in again");
+  }
+  return { name: data.name, phone: data.phone, email: data.email };
+}
+
 /* ---------- data ---------- */
 function normalizePaymentMethods(raw, fallback = DEF_SETTINGS.paymentMethods) {
   if (!raw || typeof raw !== "object") return { ...fallback };
   return {
     razorpay: raw.razorpay !== undefined ? Boolean(raw.razorpay) : fallback.razorpay,
+    upiScanner: raw.upiScanner !== undefined ? Boolean(raw.upiScanner) : fallback.upiScanner,
     cod: raw.cod !== undefined ? Boolean(raw.cod) : fallback.cod,
     upiOnDelivery: raw.upiOnDelivery !== undefined ? Boolean(raw.upiOnDelivery) : fallback.upiOnDelivery,
   };
@@ -356,7 +393,8 @@ const pubProduct = (p) => {
 const pubOrder = (o) => ({
   orderNo: o.orderNo, createdAt: o.createdAt, updatedAt: o.updatedAt || o.createdAt, customer: o.customer, items: o.items,
   subtotal: o.subtotal, discount: o.discount || 0, delivery: o.delivery, total: o.total,
-  paymentStatus: o.paymentStatus, orderStatus: o.orderStatus, paymentMethod: o.paymentMethod || "upi",
+  paymentStatus: o.paymentStatus, orderStatus: o.orderStatus, paymentMethod: o.paymentMethod || "upi_scanner",
+  deliveryCode: o.deliveryCode || "", trackingId: o.trackingId || "", utr: o.utr || "",
   estimatedDelivery: o.estimatedDelivery || "Made in 3–7 days · Delivery in 4–8 days after dispatch",
   needsAttention: !!o.needsAttention, stockReduced: !!o.stockReduced, stockRestored: !!o.stockRestored,
   history: Array.isArray(o.history) ? o.history.slice(-20) : [],
@@ -364,7 +402,8 @@ const pubOrder = (o) => ({
 
 const pubTrackedOrder = (o) => ({
   orderNo: o.orderNo, createdAt: o.createdAt, updatedAt: o.updatedAt || o.createdAt,
-  paymentStatus: o.paymentStatus, orderStatus: o.orderStatus, paymentMethod: o.paymentMethod || "upi",
+  paymentStatus: o.paymentStatus, orderStatus: o.orderStatus, paymentMethod: o.paymentMethod || "upi_scanner",
+  deliveryCode: o.deliveryCode || "", trackingId: o.trackingId || "", utr: o.utr || "",
   estimatedDelivery: o.estimatedDelivery || "Made in 3–7 days · Delivery in 4–8 days after dispatch",
   items: o.items.map(({ name, color, qty, options, note, price }) => ({
     name, color, qty, price, ...(options ? { options } : {}), ...(note ? { note } : {}),
@@ -451,6 +490,98 @@ async function trySendOrderConfirmation(order, sendEmail, emailConfigured) {
   }
 }
 
+/* ---------- customer auth handlers ---------- */
+async function customerRegister(req, s) {
+  await rateLimit(s, req, "cust_reg", 15, 15 * 60 * 1000);
+  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  const b = await readBody(req, 4000);
+  const name = clean(b.name, 80);
+  let phone = String(b.phone || "").replace(/\D/g, "");
+  if (phone.length === 12 && phone.startsWith("91")) phone = phone.slice(2);
+  const email = clean(b.email, 120).toLowerCase();
+  const password = String(b.password || "");
+  if (name.length < 2) bad(400, "Please enter your name");
+  if (!/^[6-9]\d{9}$/.test(phone)) bad(400, "Enter a valid 10-digit phone number");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) bad(400, "Enter a valid email address");
+  if (password.length < 6 || password.length > 100) bad(400, "Password must be at least 6 characters");
+
+  const existingByPhone = await s.get(`customer:${phone}`, { type: "json" });
+  if (existingByPhone) bad(409, "An account with this phone number already exists. Please log in.");
+  const existingByEmail = await s.get(`customer_email:${shaHex(email)}`, { type: "json" });
+  if (existingByEmail) bad(409, "An account with this email already exists. Please log in.");
+
+  const user = {
+    name,
+    phone,
+    email,
+    passwordHash: hashPassword(password),
+    createdAt: new Date().toISOString(),
+  };
+  await s.setJSON(`customer:${phone}`, user);
+  await s.setJSON(`customer_email:${shaHex(email)}`, { phone });
+  const pubUser = { name: user.name, phone: user.phone, email: user.email };
+  return J({ token: makeCustomerToken(pubUser), user: pubUser }, 201);
+}
+
+async function customerLogin(req, s) {
+  await rateLimit(s, req, "cust_login", 20, 15 * 60 * 1000);
+  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  const b = await readBody(req, 4000);
+  const identifier = clean(b.identifier || b.phone || b.email, 120);
+  const password = String(b.password || "");
+  if (!identifier || !password) bad(400, "Enter your phone/email and password");
+
+  let phone = "";
+  if (identifier.includes("@")) {
+    const map = await s.get(`customer_email:${shaHex(identifier.toLowerCase())}`, { type: "json" });
+    phone = map?.phone || "";
+  } else {
+    phone = identifier.replace(/\D/g, "");
+    if (phone.length === 12 && phone.startsWith("91")) phone = phone.slice(2);
+  }
+  const user = phone ? await s.get(`customer:${phone}`, { type: "json" }) : null;
+  if (!user || !verifyPassword(password, user.passwordHash)) {
+    await sleep(400);
+    bad(401, "Invalid phone/email or password");
+  }
+  const pubUser = { name: user.name, phone: user.phone, email: user.email };
+  return J({ token: makeCustomerToken(pubUser), user: pubUser });
+}
+
+async function customerOrders(req, s) {
+  const user = requireCustomer(req);
+  const { blobs } = await s.list({ prefix: "order:" });
+  const all = (await Promise.all(blobs.map((x) => s.get(x.key, { type: "json" })))).filter(Boolean);
+  const mine = all
+    .filter((o) => o.customerPhone === user.phone || o.customer?.phone === user.phone)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map(pubTrackedOrder);
+  return J({ orders: mine });
+}
+
+async function submitOrderUtr(req, s) {
+  const user = requireCustomer(req);
+  const b = await readBody(req, 2000);
+  const orderNo = clean(b.orderNo, 40).toUpperCase();
+  const utr = clean(b.utr, 40).replace(/\s+/g, "");
+  if (!orderNo) bad(400, "Order number is required");
+  if (!/^[A-Za-z0-9]{6,32}$/.test(utr)) bad(400, "Enter a valid UPI Transaction / UTR ID");
+
+  const updated = await withLock(`order:${orderNo}`, async () => {
+    const order = await getOrder(s, orderNo);
+    if (!order || (order.customerPhone !== user.phone && order.customer?.phone !== user.phone)) {
+      bad(404, "Order not found");
+    }
+    order.utr = utr;
+    order.updatedAt = new Date().toISOString();
+    order.history = Array.isArray(order.history) ? order.history : [];
+    order.history.push({ at: order.updatedAt, who: "customer", what: `UPI UTR submitted: ${utr}` });
+    await saveOrder(s, order);
+    return order;
+  });
+  return J({ order: pubOrder(updated) });
+}
+
 /* ---------- public handlers ---------- */
 async function searchProducts(url, s) {
   const q = clean(url.searchParams.get("q"), 100).toLowerCase();
@@ -486,13 +617,14 @@ async function searchProducts(url, s) {
 }
 
 async function placeOrder(req, s, { sendEmail, emailConfigured }) {
+  const authUser = requireCustomer(req);
   const b = await readBody(req);
   const c = b.customer || {};
-  let phone = String(c.phone || "").replace(/\D/g, "");
+  let phone = String(c.phone || authUser.phone || "").replace(/\D/g, "");
   if (phone.length === 12 && phone.startsWith("91")) phone = phone.slice(2);
   const customer = {
-    name: clean(c.name, 80), phone,
-    email: clean(c.email, 120).toLowerCase(),
+    name: clean(c.name || authUser.name, 80), phone,
+    email: clean(c.email || authUser.email, 120).toLowerCase(),
     address: clean(c.address, 300),
     pin: String(c.pin || "").replace(/\D/g, ""),
     locality: clean(c.locality, 100), district: clean(c.district, 100), state: clean(c.state, 100),
@@ -522,12 +654,20 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
   }
 
   const settings = await getSettings(s);
-  const requestedMethod = clean(b.paymentMethod, 32).toLowerCase() || (rzpOn() && settings.paymentMethods.razorpay ? "razorpay" : "cod");
-  if (!["razorpay", "cod", "upi_on_delivery"].includes(requestedMethod)) {
+  const defaultMethod = rzpOn() && settings.paymentMethods.razorpay
+    ? "razorpay"
+    : settings.paymentMethods.upiScanner !== false
+      ? "upi_scanner"
+      : "cod";
+  const requestedMethod = clean(b.paymentMethod, 32).toLowerCase() || defaultMethod;
+  if (!["razorpay", "upi_scanner", "cod", "upi_on_delivery"].includes(requestedMethod)) {
     bad(400, "Invalid payment method selected");
   }
   if (requestedMethod === "razorpay" && (!settings.paymentMethods.razorpay || !rzpOn())) {
-    bad(400, "Online payment is currently unavailable. Please choose Cash on Delivery or UPI on Delivery.");
+    bad(400, "Online payment is currently unavailable. Please choose UPI QR Scanner or another method.");
+  }
+  if (requestedMethod === "upi_scanner" && settings.paymentMethods.upiScanner === false) {
+    bad(400, "UPI QR Scanner is currently unavailable.");
   }
   if (requestedMethod === "cod" && !settings.paymentMethods.cod) {
     bad(400, "Cash on Delivery is currently unavailable.");
@@ -578,11 +718,13 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
   const delivery = settings.freeThreshold > 0 && subtotal >= settings.freeThreshold ? 0 : settings.deliveryCharge;
   const d = new Date();
   const orderNo = `YC-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+  const deliveryCode = String(crypto.randomInt(100000, 1000000));
   const isPayOnDelivery = requestedMethod === "cod" || requestedMethod === "upi_on_delivery";
   const order = {
     orderNo,
     createdAt: d.toISOString(),
     updatedAt: d.toISOString(),
+    customerPhone: authUser.phone,
     customer,
     items,
     subtotal,
@@ -594,7 +736,9 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
     razorpayOrderId: "",
     razorpayPaymentId: "",
     paymentMethod: requestedMethod,
-    emailVerified: true,
+    deliveryCode,
+    trackingId: "",
+    utr: "",
     confirmationEmailSent: false,
     estimatedDelivery: "Made in 3–7 days · Delivery in 4–8 days after dispatch",
     stockReduced: false,
@@ -611,8 +755,10 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
   if (requestedMethod === "razorpay") {
     order.razorpayOrderId = await createRzpOrder(order);
     razorpay = { keyId: env("RAZORPAY_KEY_ID"), orderId: order.razorpayOrderId, amount: order.total * 100 };
-  } else {
+  } else if (isPayOnDelivery) {
     await reduceStock(s, order, true);
+    await trySendOrderConfirmation(order, sendEmail, emailConfigured);
+  } else {
     await trySendOrderConfirmation(order, sendEmail, emailConfigured);
   }
 
@@ -843,12 +989,19 @@ async function adminOrderUpdate(req, s) {
       order.orderStatus = b.orderStatus;
       if (b.orderStatus === "Cancelled") await restoreStock(s, order);
     }
+    if (b.trackingId !== undefined) {
+      order.trackingId = clean(b.trackingId, 60);
+    }
     order.updatedAt = new Date().toISOString();
     order.history = Array.isArray(order.history) ? order.history : [];
+    const notes = [];
+    if (b.paymentStatus) notes.push(`Payment: ${b.paymentStatus}`);
+    if (b.orderStatus) notes.push(`Order: ${b.orderStatus}`);
+    if (b.trackingId !== undefined) notes.push(order.trackingId ? `Tracking ID: ${order.trackingId}` : "Tracking ID cleared");
     order.history.push({
       at: order.updatedAt,
       who: "admin",
-      what: `${b.paymentStatus ? `Payment: ${b.paymentStatus}` : ""}${b.paymentStatus && b.orderStatus ? "; " : ""}${b.orderStatus ? `Order: ${b.orderStatus}` : ""}`,
+      what: notes.join("; ") || "Updated",
     });
     await saveOrder(s, order);
     return order;
@@ -1010,6 +1163,17 @@ async function adminProductDelete(url, s) {
   return J({ deleted: true });
 }
 
+async function adminUpiQrUpload(req, s) {
+  const b = await readBody(req, 620000);
+  const image = validateImageData(b.image);
+  await s.set("img:settings_qr:0", image);
+  const cur = await getSettings(s);
+  const upiQrUrl = `/api/image?id=settings_qr&n=0&v=${Date.now()}`;
+  const next = { ...cur, upiQrUrl };
+  await s.setJSON("settings", next);
+  return J({ upiQrUrl, settings: next });
+}
+
 async function adminSettingsSave(req, s) {
   const b = await readBody(req);
   const cur = await getSettings(s);
@@ -1023,6 +1187,7 @@ async function adminSettingsSave(req, s) {
   if (upiId && !/^[\w.\-]{2,}@[\w]{2,}$/.test(upiId)) bad(400, "Enter a valid UPI ID, e.g. name@ybl");
   const next = {
     whatsapp, instagram, email, upiId,
+    upiQrUrl: cur.upiQrUrl || DEF_SETTINGS.upiQrUrl,
     deliveryCharge: int(b.deliveryCharge, 0, 5000, cur.deliveryCharge),
     freeThreshold: int(b.freeThreshold, 0, 100000, cur.freeThreshold),
     announcement: clean(b.announcement ?? cur.announcement, 160),
@@ -1072,7 +1237,12 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
       }
       if (path === "/pincode" && m === "GET") return await lookupPincode(req, url, await getRequestStore());
       if (path === "/image" && m === "GET") return await image(url, await getRequestStore());
+      if (path === "/auth/register" && m === "POST") return await customerRegister(req, await getRequestStore());
+      if (path === "/auth/login" && m === "POST") return await customerLogin(req, await getRequestStore());
+      if (path === "/auth/me" && m === "GET") return J({ user: requireCustomer(req) });
+      if (path === "/my-orders" && m === "GET") return await customerOrders(req, await getRequestStore());
       if (path === "/order" && m === "POST") return await placeOrder(req, await getRequestStore(), emailOpts);
+      if (path === "/order/utr" && m === "POST") return await submitOrderUtr(req, await getRequestStore());
       if (path === "/verify" && m === "POST") return await verifyPayment(req, await getRequestStore(), emailOpts);
       if (path === "/track" && m === "GET") return await track(req, url, await getRequestStore());
       if (path === "/newsletter" && m === "POST") return await subscribeNewsletter(req, await getRequestStore());
@@ -1113,6 +1283,7 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
           return J({ settings: { ...await getSettings(s), razorpayEnabled: rzpOn() } });
         }
         if (path === "/admin/settings" && m === "POST") return await adminSettingsSave(req, s);
+        if (path === "/admin/upi-qr" && m === "POST") return await adminUpiQrUpload(req, s);
       }
       return J({ error: "Not found" }, 404);
     } catch (e) {

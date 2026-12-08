@@ -520,6 +520,34 @@ select, input, textarea {
 .sk-line.short { width: 60%; }
 @keyframes shimmer { 0% { opacity: .65; } 50% { opacity: 1; } 100% { opacity: .65; } }
 
+.auth-dialog { width: min(440px, calc(100% - 1.5rem)); padding: 1.4rem; }
+.auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin: .8rem 0 1rem; }
+.account-btn { white-space: nowrap; }
+.delivery-code-box {
+  background: var(--baby-pink); border: 2px dashed var(--accent); border-radius: 16px;
+  padding: .9rem 1rem; margin: .8rem 0; text-align: center;
+}
+.delivery-code-value {
+  font-size: 1.9rem; font-weight: 800; letter-spacing: 6px; color: var(--accent);
+  margin: .25rem 0;
+}
+.qr-box {
+  background: var(--card); border: 2px dashed var(--stitch); border-radius: 16px;
+  padding: 1rem; margin: .8rem 0; text-align: center;
+}
+.qr-box img {
+  width: 210px; max-width: 100%; height: auto; margin: .5rem auto; border-radius: 12px;
+  border: 1px solid var(--stitch); background: #fff;
+}
+.wa-confirm-box {
+  background: #effaf3; border: 2px dashed #1f9d55; border-radius: 16px;
+  padding: .9rem 1rem; margin: .8rem 0; text-align: center;
+}
+.my-order-card {
+  background: var(--card); border: 1.5px dashed var(--stitch); border-radius: 14px;
+  padding: .8rem; margin-bottom: .7rem; font-size: .88rem;
+}
+
 @media (max-width: 1100px) { .category-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 800px) {
   body { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
