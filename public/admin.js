@@ -432,8 +432,6 @@ async function loadSettings() {
     renderSettingCategories();
     $("#rzStatus").textContent = s.razorpayEnabled ? "Connected" : "Not configured";
     $("#rzStatus").className = s.razorpayEnabled ? "ok" : "error";
-    $("#otpStatus").textContent = s.emailOtpConfigured ? "Connected" : "Not configured (RESEND_API_KEY / EMAIL_FROM)";
-    $("#otpStatus").className = s.emailOtpConfigured ? "ok" : "error";
   } catch (err) { $("#sMsg").innerHTML = `<span class="error">${esc(err.message)}</span>`; }
 }
 function renderSettingCategories() {

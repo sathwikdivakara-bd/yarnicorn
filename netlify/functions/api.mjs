@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import {
   isEmailConfigured as defaultIsEmailConfigured,
   renderOrderConfirmationEmail,
-  renderOtpEmail,
   sendTransactionalEmail,
 } from "../../lib/email-service.mjs";
 
@@ -144,34 +143,6 @@ function requireAdmin(req) {
   let data;
   try { data = JSON.parse(Buffer.from(payload, "base64url").toString()); } catch { bad(401, "Please log in again"); }
   if (!data.exp || data.exp < Date.now()) bad(401, "Session expired. Please log in again");
-}
-
-function makeVerificationToken({ email, checkoutSessionId, jti }) {
-  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
-  const payload = Buffer.from(JSON.stringify({
-    type: "email_otp",
-    email,
-    sid: checkoutSessionId,
-    jti,
-    exp: Date.now() + 30 * 60 * 1000,
-  })).toString("base64url");
-  return `${payload}.${sign(payload)}`;
-}
-
-function parseVerificationToken(token, email, checkoutSessionId) {
-  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
-  if (!token || typeof token !== "string") bad(400, "Please verify your email with OTP before placing the order.");
-  const [payload, sig] = token.split(".");
-  if (!payload || !sig || !safeEq(sig, sign(payload))) bad(401, "Email verification is invalid. Please verify your email again.");
-  let data;
-  try { data = JSON.parse(Buffer.from(payload, "base64url").toString()); } catch { bad(401, "Email verification is invalid."); }
-  if (data.type !== "email_otp" || !data.exp || data.exp < Date.now()) {
-    bad(401, "Email verification expired. Please verify your email again.");
-  }
-  if (data.email !== email || data.sid !== checkoutSessionId || !data.jti) {
-    bad(401, "Email verification does not match this checkout session. Please verify again.");
-  }
-  return data;
 }
 
 /* ---------- data ---------- */
@@ -480,102 +451,6 @@ async function trySendOrderConfirmation(order, sendEmail, emailConfigured) {
   }
 }
 
-/* ---------- OTP handlers ---------- */
-async function sendOtp(req, s, { sendEmail, emailConfigured }) {
-  await rateLimit(s, req, "otp_send", 12, 15 * 60 * 1000);
-  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
-  if (!emailConfigured) {
-    bad(503, "Email OTP service is not configured. Set RESEND_API_KEY and EMAIL_FROM in environment variables.");
-  }
-  const b = await readBody(req, 4000);
-  const email = clean(b.email, 120).toLowerCase();
-  const checkoutSessionId = clean(b.checkoutSessionId, 100);
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) bad(400, "Enter a valid email address");
-  if (checkoutSessionId.length < 8) bad(400, "Invalid checkout session. Please refresh and try again.");
-
-  await rateLimit(s, req, "otp_email", 6, 15 * 60 * 1000, email);
-  const otpKey = `otp:${shaHex(email)}`;
-  const now = Date.now();
-  const existing = await s.get(otpKey, { type: "json" });
-  if (existing && existing.cooldownUntil > now) {
-    const wait = Math.max(1, Math.ceil((existing.cooldownUntil - now) / 1000));
-    bad(429, `Please wait ${wait} seconds before requesting a new code.`);
-  }
-
-  const otp = String(crypto.randomInt(100000, 1000000));
-  const salt = crypto.randomBytes(16).toString("hex");
-  const hash = shaHex(`${salt}:${otp}:${env("TOKEN_SECRET")}`);
-  const record = {
-    email,
-    checkoutSessionId,
-    salt,
-    hash,
-    attempts: 0,
-    expiresAt: now + 5 * 60 * 1000,
-    cooldownUntil: now + 60 * 1000,
-  };
-  await s.setJSON(otpKey, record);
-  const tpl = renderOtpEmail({ otp, expiresMinutes: 5 });
-  try {
-    await sendEmail({ to: email, ...tpl });
-  } catch (err) {
-    await s.delete(otpKey);
-    throw err;
-  }
-  return J({ sent: true, cooldownSeconds: 60, expiresInSeconds: 300 });
-}
-
-async function verifyOtp(req, s) {
-  await rateLimit(s, req, "otp_verify", 25, 15 * 60 * 1000);
-  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
-  const b = await readBody(req, 4000);
-  const email = clean(b.email, 120).toLowerCase();
-  const checkoutSessionId = clean(b.checkoutSessionId, 100);
-  const otp = String(b.otp || "").replace(/\D/g, "");
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) bad(400, "Enter a valid email address");
-  if (checkoutSessionId.length < 8) bad(400, "Invalid checkout session");
-  if (!/^\d{6}$/.test(otp)) bad(400, "Enter the 6-digit verification code");
-
-  const otpKey = `otp:${shaHex(email)}`;
-  return withLock(otpKey, async () => {
-    const record = await s.get(otpKey, { type: "json" });
-    const now = Date.now();
-    if (!record || record.expiresAt < now) {
-      if (record) await s.delete(otpKey);
-      bad(400, "Verification code has expired or was not found. Please request a new one.");
-    }
-    if (record.checkoutSessionId !== checkoutSessionId) {
-      bad(400, "Verification code belongs to a different checkout session. Please request a new code.");
-    }
-    if (record.attempts >= 5) {
-      await s.delete(otpKey);
-      bad(429, "Too many incorrect attempts. Please request a new verification code.");
-    }
-    const candidateHash = shaHex(`${record.salt}:${otp}:${env("TOKEN_SECRET")}`);
-    if (!safeEq(candidateHash, record.hash)) {
-      record.attempts += 1;
-      await s.setJSON(otpKey, record);
-      const remaining = Math.max(0, 5 - record.attempts);
-      if (remaining === 0) {
-        await s.delete(otpKey);
-        bad(429, "Too many incorrect attempts. Please request a new verification code.");
-      }
-      bad(400, `Incorrect verification code. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.`);
-    }
-
-    await s.delete(otpKey);
-    const jti = crypto.randomBytes(12).toString("hex");
-    await s.setJSON(`otp_token:${jti}`, {
-      email,
-      checkoutSessionId,
-      used: false,
-      expiresAt: now + 30 * 60 * 1000,
-    });
-    const verificationToken = makeVerificationToken({ email, checkoutSessionId, jti });
-    return J({ verified: true, verificationToken });
-  });
-}
-
 /* ---------- public handlers ---------- */
 async function searchProducts(url, s) {
   const q = clean(url.searchParams.get("q"), 100).toLowerCase();
@@ -629,7 +504,6 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
   if (customer.address.length < 10) bad(400, "Please enter your full address");
   if (!/^[1-9]\d{5}$/.test(customer.pin)) bad(400, "Enter a valid 6-digit PIN code");
 
-  const checkoutSessionId = clean(b.checkoutSessionId, 100);
   const idempotencyKey = clean(b.idempotencyKey, 120);
   if (idempotencyKey.length >= 8) {
     const idemRecord = await s.get(`idem:${shaHex(idempotencyKey)}`, { type: "json" });
@@ -645,13 +519,6 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
         }, 200);
       }
     }
-  }
-
-  const tokenData = parseVerificationToken(b.verificationToken, customer.email, checkoutSessionId);
-  const otpTokenKey = `otp_token:${tokenData.jti}`;
-  const otpTokenRecord = await s.get(otpTokenKey, { type: "json" });
-  if (!otpTokenRecord || otpTokenRecord.used || otpTokenRecord.expiresAt < Date.now()) {
-    bad(401, "Email verification has already been used or expired. Please verify your email again.");
   }
 
   const settings = await getSettings(s);
@@ -750,7 +617,6 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
   }
 
   await saveOrder(s, order);
-  await s.setJSON(otpTokenKey, { ...otpTokenRecord, used: true, usedAt: Date.now(), orderNo });
   if (idempotencyKey.length >= 8) {
     await s.setJSON(`idem:${shaHex(idempotencyKey)}`, { orderNo, createdAt: d.toISOString() });
   }
@@ -1202,12 +1068,10 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
       if (path === "/search" && m === "GET") return await searchProducts(url, await getRequestStore());
       if (path === "/settings" && m === "GET") {
         const st = await getSettings(await getRequestStore());
-        return J({ settings: { ...st, razorpayEnabled: rzpOn(), emailOtpConfigured: emailConfigured } });
+        return J({ settings: { ...st, razorpayEnabled: rzpOn() } });
       }
       if (path === "/pincode" && m === "GET") return await lookupPincode(req, url, await getRequestStore());
       if (path === "/image" && m === "GET") return await image(url, await getRequestStore());
-      if (path === "/otp/send" && m === "POST") return await sendOtp(req, await getRequestStore(), emailOpts);
-      if (path === "/otp/verify" && m === "POST") return await verifyOtp(req, await getRequestStore());
       if (path === "/order" && m === "POST") return await placeOrder(req, await getRequestStore(), emailOpts);
       if (path === "/verify" && m === "POST") return await verifyPayment(req, await getRequestStore(), emailOpts);
       if (path === "/track" && m === "GET") return await track(req, url, await getRequestStore());
@@ -1246,7 +1110,7 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
         if (path === "/admin/product" && m === "POST") return await adminProductSave(req, s);
         if (path === "/admin/product" && m === "DELETE") return await adminProductDelete(url, s);
         if (path === "/admin/settings" && m === "GET") {
-          return J({ settings: { ...await getSettings(s), razorpayEnabled: rzpOn(), emailOtpConfigured: emailConfigured } });
+          return J({ settings: { ...await getSettings(s), razorpayEnabled: rzpOn() } });
         }
         if (path === "/admin/settings" && m === "POST") return await adminSettingsSave(req, s);
       }

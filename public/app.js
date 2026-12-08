@@ -26,7 +26,7 @@ const S = {
   products: [], cats: [], cat: "all", collection: "", loaded: false, failed: false,
   settings: {
     whatsapp: "919035656708", instagram: "", email: "hello@yarnicorn.in", upiId: "7975370066@ybl",
-    deliveryCharge: 60, freeThreshold: 999, razorpayEnabled: false, emailOtpConfigured: false,
+    deliveryCharge: 60, freeThreshold: 999, razorpayEnabled: false,
     paymentMethods: { razorpay: true, cod: true, upiOnDelivery: true }, featuredProductIds: [],
   },
   sel: {}, cart: ls.get("yc_cart", []),
@@ -35,12 +35,9 @@ const S = {
   search: "", sort: "newest", quickId: null, galleryIndex: 0, galleryZoomed: false,
   locations: [], locationMessage: "", pinLookup: 0, deepLinkHandled: false,
   searchResults: [], searchOpenIndex: -1,
-  checkoutSessionId: ls.get("yc_csid", "") || newId("cs"),
   idempotencyKey: "",
-  otp: { sent: false, verified: false, email: "", token: "", cooldown: 0, timer: null, busy: false, msg: "", err: "" },
   paymentMethod: "razorpay",
 };
-ls.set("yc_csid", S.checkoutSessionId);
 if (!Array.isArray(S.wishlist)) S.wishlist = [];
 
 const pById = (id) => S.products.find((p) => p.id === id);
@@ -637,14 +634,11 @@ function renderDrawer() {
     title.textContent = "Checkout";
     const f = S.form, v = (k) => esc(f[k] || "");
     const fld = (k, label, input) => `<div class="field" data-f="${k}"><label for="f_${k}">${label}</label>${input}<div class="err"></div></div>`;
-    const emailNorm = String(f.email || "").trim().toLowerCase();
-    const isVerified = S.otp.verified && S.otp.email === emailNorm && !!S.otp.token;
     const availPay = availablePaymentMethods();
-    body.innerHTML = `<div class="checkout-stepper"><span class="step-pill done">Cart</span><span>→</span><span class="step-pill on">Details</span><span>→</span><span class="step-pill ${isVerified ? "done" : "on"}">Email OTP</span><span>→</span><span class="step-pill ${isVerified ? "on" : ""}">Payment</span></div><form id="coForm" novalidate>
+    body.innerHTML = `<div class="checkout-stepper"><span class="step-pill done">Cart</span><span>→</span><span class="step-pill on">Details</span><span>→</span><span class="step-pill on">Payment</span></div><form id="coForm" novalidate>
       ${fld("name", "Full name", `<input id="f_name" name="name" autocomplete="name" maxlength="80" value="${v("name")}">`)}
       ${fld("phone", "Phone (10 digits)", `<input id="f_phone" name="phone" inputmode="numeric" autocomplete="tel" maxlength="14" value="${v("phone")}">`)}
       ${fld("email", "Email", `<input id="f_email" name="email" type="email" autocomplete="email" maxlength="120" value="${v("email")}">`)}
-      <div class="otp-card"><div class="row" style="justify-content:space-between;flex-wrap:wrap"><strong>Email Verification</strong>${isVerified ? `<span class="otp-verified-badge">✓ Verified</span>` : `<button type="button" class="btn small ghost" id="sendOtpBtn" ${S.otp.busy || S.otp.cooldown > 0 ? "disabled" : ""}>${S.otp.cooldown > 0 ? `Resend in ${S.otp.cooldown}s` : (S.otp.sent ? "Resend OTP" : "Send OTP")}</button>`}</div>${!isVerified && S.otp.sent ? `<div class="otp-row"><input id="otpInput" inputmode="numeric" maxlength="6" placeholder="Enter 6-digit OTP" aria-label="6-digit OTP"><button type="button" class="btn small primary" id="verifyOtpBtn" ${S.otp.busy ? "disabled" : ""}>Verify OTP</button></div>` : ""}${S.otp.msg ? `<p class="hint" style="margin:.4rem 0 0;color:var(--ok)">${esc(S.otp.msg)}</p>` : ""}${S.otp.err ? `<p class="hint" style="margin:.4rem 0 0;color:var(--danger)">${esc(S.otp.err)}</p>` : ""}</div>
       ${fld("pin", "PIN code", `<input id="f_pin" name="pin" inputmode="numeric" maxlength="6" autocomplete="postal-code" value="${v("pin")}">`)}
       <p class="hint pin-status" id="pinStatus" aria-live="polite">${esc(S.locationMessage || "Enter your PIN code to find nearby post offices.")}</p>
       ${fld("locality", "Post office / area", `<select id="f_locality" name="locality" ${S.locations.length ? "" : "disabled"}><option value="">${S.locations.length ? "Choose your post office or area" : "Enter a valid PIN code first"}</option>${S.locations.map((loc, i) => `<option value="${i}"${loc.name === f.locality && loc.district === f.district && loc.state === f.state ? " selected" : ""}>${esc(loc.name)} — ${esc(loc.district)}, ${esc(loc.state)}</option>`).join("")}</select>`)}
@@ -679,8 +673,6 @@ function renderDone(body, title) {
 }
 
 $("#drawerBody").addEventListener("click", async (e) => {
-  if (e.target.id === "sendOtpBtn") { await handleSendOtp(); return; }
-  if (e.target.id === "verifyOtpBtn") { await handleVerifyOtp(); return; }
   const wish = e.target.closest("[data-w]");
   if (wish) {
     if (wish.dataset.w === "remove") toggleWishlist(wish.dataset.id);
@@ -708,9 +700,6 @@ $("#drawerBody").addEventListener("input", (e) => {
   if (e.target.name && S.view === "checkout" && e.target.name !== "paymentMethod") {
     if (e.target.name === "pin") e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6);
     S.form[e.target.name] = e.target.value; ls.set("yc_form", S.form);
-    if (e.target.name === "email" && S.otp.email && S.otp.email !== e.target.value.trim().toLowerCase()) {
-      S.otp.verified = false; S.otp.token = ""; S.otp.sent = false; S.otp.msg = ""; S.otp.err = ""; renderDrawer();
-    }
     if (e.target.name === "pin") queuePincodeLookup(e.target.value);
   }
 });
@@ -733,37 +722,6 @@ $("#drawerBody").addEventListener("change", (e) => {
   ls.set("yc_form", S.form);
 });
 $("#drawerBody").addEventListener("submit", (e) => { e.preventDefault(); if (e.target.id === "coForm") placeOrder(); });
-
-function startOtpCooldown(seconds = 60) {
-  clearInterval(S.otp.timer); S.otp.cooldown = seconds;
-  S.otp.timer = setInterval(() => {
-    S.otp.cooldown = Math.max(0, S.otp.cooldown - 1);
-    const btn = $("#sendOtpBtn");
-    if (btn) { btn.disabled = S.otp.busy || S.otp.cooldown > 0; btn.textContent = S.otp.cooldown > 0 ? `Resend in ${S.otp.cooldown}s` : (S.otp.sent ? "Resend OTP" : "Send OTP"); }
-    if (S.otp.cooldown <= 0) clearInterval(S.otp.timer);
-  }, 1000);
-}
-async function handleSendOtp() {
-  const email = String(S.form.email || "").trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { S.otp.err = "Please enter a valid email address first."; renderDrawer(); return; }
-  S.otp.busy = true; S.otp.err = ""; S.otp.msg = ""; S.otp.verified = false; S.otp.token = ""; renderDrawer();
-  try {
-    const res = await api("/otp/send", { method: "POST", body: JSON.stringify({ email, checkoutSessionId: S.checkoutSessionId }) });
-    S.otp.sent = true; S.otp.email = email; S.otp.msg = "Verification code sent to your email (valid 5 min).";
-    startOtpCooldown(res.cooldownSeconds || 60);
-  } catch (err) { S.otp.err = err.message; } finally { S.otp.busy = false; renderDrawer(); }
-}
-async function handleVerifyOtp() {
-  const email = String(S.form.email || "").trim().toLowerCase();
-  const code = String($("#otpInput")?.value || "").replace(/\D/g, "");
-  if (!/^\d{6}$/.test(code)) { S.otp.err = "Enter the 6-digit verification code."; renderDrawer(); return; }
-  S.otp.busy = true; S.otp.err = ""; S.otp.msg = ""; renderDrawer();
-  try {
-    const res = await api("/otp/verify", { method: "POST", body: JSON.stringify({ email, checkoutSessionId: S.checkoutSessionId, otp: code }) });
-    S.otp.verified = true; S.otp.email = email; S.otp.token = res.verificationToken; S.otp.msg = "Email verified!";
-    clearInterval(S.otp.timer); S.otp.cooldown = 0;
-  } catch (err) { S.otp.err = err.message; } finally { S.otp.busy = false; renderDrawer(); }
-}
 
 function validate(f) {
   const e = {}; let ph = String(f.phone || "").replace(/\D/g, "");
@@ -808,23 +766,16 @@ async function placeOrder() {
   const errs = validate(S.form);
   document.querySelectorAll("#coForm .field").forEach((el) => { const m = errs[el.dataset.f] || ""; el.classList.toggle("bad", !!m); const er = $(".err", el); if (er) er.textContent = m; });
   const first = Object.keys(errs)[0]; if (first) { $("#f_" + first)?.focus(); return; }
-  const emailNorm = String(S.form.email || "").trim().toLowerCase();
-  if (!S.otp.verified || S.otp.email !== emailNorm || !S.otp.token) {
-    S.formErr = "Please verify your email with OTP before placing the order.";
-    const box = $("#formErr"); if (box) { box.textContent = S.formErr; box.hidden = false; }
-    return;
-  }
   S.busy = true; const btn = $("#placeBtn"); if (btn) { btn.disabled = true; btn.textContent = "Placing your order…"; }
   try {
     const d = await api("/order", {
       method: "POST",
       body: JSON.stringify({
         customer: S.form, items: S.cart.map(({ id, color, options, note, qty }) => ({ id, color, options, note, qty })),
-        paymentMethod: S.paymentMethod, verificationToken: S.otp.token, checkoutSessionId: S.checkoutSessionId, idempotencyKey: S.idempotencyKey,
+        paymentMethod: S.paymentMethod, idempotencyKey: S.idempotencyKey,
       }),
     });
     S.order = d.order; S.rz = d.razorpay; S.cart = []; saveCart();
-    S.otp = { sent: false, verified: false, email: "", token: "", cooldown: 0, timer: null, busy: false, msg: "", err: "" };
     S.idempotencyKey = ""; S.msg = ""; S.view = "done";
     renderCount(); renderDrawer(); load();
     if (d.razorpay) startRazorpay();
