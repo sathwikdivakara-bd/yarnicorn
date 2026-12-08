@@ -279,7 +279,9 @@ test("SupabaseStore implements get, setJSON, compareAndSetJSON, list, and delete
   };
 
   try {
-    const store = new SupabaseStore({ url: "https://example.supabase.co", serviceRoleKey: "test-key" });
+    const store = new SupabaseStore({ url: " https://example.supabase.co/rest/v1/ ", serviceRoleKey: " test-key " });
+    assert.equal(store.baseUrl, "https://example.supabase.co");
+    assert.equal(store.key, "test-key");
     assert.equal(await store.get("missing", { type: "json" }), null);
     assert.deepEqual(await store.getWithMetadata("products"), { data: null, etag: null });
 
