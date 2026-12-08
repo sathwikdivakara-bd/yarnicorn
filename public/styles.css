@@ -435,8 +435,9 @@ select, input, textarea {
 
 .wa-float {
   position: fixed; right: 18px; bottom: 18px; z-index: 25;
-  width: 54px; height: 54px; border-radius: 50%; background: #25d366;
-  display: grid; place-items: center; font-size: 1.65rem; text-decoration: none; box-shadow: var(--shadow);
+  width: 54px; height: 54px; border-radius: 50%; background: #ffffff; color: #0cb828;
+  border: 1.5px solid #e2e8e4;
+  display: grid; place-items: center; text-decoration: none; box-shadow: var(--shadow);
 }
 .mobile-bottom-nav { display: none; }
 
