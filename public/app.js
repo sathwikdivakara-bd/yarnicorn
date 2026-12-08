@@ -678,7 +678,7 @@ function renderDrawer() {
       ${fld("pin", "PIN code", `<input id="f_pin" name="pin" inputmode="numeric" maxlength="6" autocomplete="postal-code" value="${v("pin")}">`)}
       <p class="hint pin-status" id="pinStatus" aria-live="polite">${esc(S.locationMessage || "Enter your PIN code to find nearby post offices.")}</p>
       ${fld("locality", "Post office / area", `<select id="f_locality" name="locality" ${S.locations.length ? "" : "disabled"}><option value="">${S.locations.length ? "Choose your post office or area" : "Enter a valid PIN code first"}</option>${S.locations.map((loc, i) => `<option value="${i}"${loc.name === f.locality && loc.district === f.district && loc.state === f.state ? " selected" : ""}>${esc(loc.name)} — ${esc(loc.district)}, ${esc(loc.state)}</option>`).join("")}</select>`)}
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:.6rem">${fld("district", "District", `<input id="f_district" name="district" value="${v("district")}">`)}${fld("state", "State", `<input id="f_state" name="state" value="${v("state")}">`)}</div>
+      <div class="two-field-row">${fld("district", "District", `<input id="f_district" name="district" value="${v("district")}">`)}${fld("state", "State", `<input id="f_state" name="state" value="${v("state")}">`)}</div>
       ${fld("address", "House, street and landmark", `<textarea id="f_address" name="address" rows="3" maxlength="300" autocomplete="street-address">${v("address")}</textarea>`)}
       ${fld("notes", "Notes (optional)", `<textarea id="f_notes" name="notes" rows="2" maxlength="300">${v("notes")}</textarea>`)}
       <div class="field"><label>Payment method</label><div class="pay-methods">
@@ -724,7 +724,7 @@ function renderDone(body, title) {
     `*YARNICORN — ORDER BILL*`,
     `Order No: *${o.orderNo}*`,
     `Date: ${new Date(o.createdAt || Date.now()).toLocaleString("en-IN")}`,
-    o.deliveryCode ? `6-Digit Delivery Code: *${o.deliveryCode}*` : "",
+    ...(o.deliveryCode ? [`6-Digit Delivery Code: *${o.deliveryCode}*`] : []),
     ``,
     `*Items:*`,
     itemLines,
@@ -734,13 +734,13 @@ function renderDone(body, title) {
     `Delivery: ${o.delivery ? inr(o.delivery) : "Free"}`,
     `*Grand Total: ${inr(o.total)}*`,
     `Payment: ${methodLabel} (${o.paymentStatus})`,
-    o.utr ? `UPI UTR: ${o.utr}` : "",
+    ...(o.utr ? [`UPI UTR: ${o.utr}`] : []),
     ``,
     `*Deliver To:*`,
     `${o.customer.name} · ${o.customer.phone}`,
     `${destination} - ${o.customer.pin}`,
-    o.customer.notes ? `Notes: ${o.customer.notes}` : "",
-  ].filter((line) => line !== null && line !== undefined && line !== false).join("\n");
+    ...(o.customer.notes ? [`Notes: ${o.customer.notes}`] : []),
+  ].join("\n");
   const wa = `https://wa.me/${st.whatsapp}?text=${encodeURIComponent(waMsg)}`;
   const upiLink = `upi://pay?pa=${encodeURIComponent(st.upiId)}&pn=${encodeURIComponent("YARNICORN")}&am=${o.total}&cu=INR&tn=${encodeURIComponent("Order " + o.orderNo)}`;
   const qrSrc = st.upiQrUrl || "/assets/images/upi-qr.jpg";
