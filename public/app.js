@@ -137,8 +137,9 @@ function totals() {
     if (orig > sell) savings += (orig - sell) * l.qty;
   }
   const { deliveryCharge: dc, freeThreshold: ft } = S.settings;
+  const giftWrap = S.cart.length && S.form.giftWrap ? 49 : 0;
   const delivery = !S.cart.length ? 0 : (ft > 0 && subtotal >= ft ? 0 : dc);
-  return { subtotal, savings, delivery, total: subtotal + delivery };
+  return { subtotal, savings, giftWrap, delivery, total: subtotal + giftWrap + delivery };
 }
 function toast(msg) {
   const t = $("#toast"); if (!t) return;
@@ -577,8 +578,8 @@ $("#quickBody").addEventListener("click", (e) => {
   const qCustom = e.target.closest("[data-qcustom]");
   if (qCustom) {
     e.preventDefault();
-    const href = qCustom.getAttribute("href");
-    requireCustomerAuth(() => { window.open(href, "_blank", "noopener"); });
+    const prod = pById(S.quickId);
+    requireCustomerAuth(() => openCustomOrderDialog(prod?.name || ""));
     return;
   }
   const recCard = e.target.closest("#quickRecs .card");
@@ -606,6 +607,19 @@ $("#quickBody").addEventListener("input", (e) => {
 /* ---------- Drawer, OTP, Checkout & Payments ---------- */
 const isOpen = () => $("#drawer").classList.contains("on");
 let drawerReturnFocus = null;
+function applySavedAddress() {
+  if (!S.user) return;
+  const sa = S.user.savedAddress || {};
+  if (!S.form.name) S.form.name = sa.name || S.user.name || "";
+  if (!S.form.phone) S.form.phone = sa.phone || S.user.phone || "";
+  if (!S.form.email) S.form.email = sa.email || S.user.email || "";
+  if (!S.form.pin && sa.pin) S.form.pin = sa.pin;
+  if (!S.form.locality && sa.locality) S.form.locality = sa.locality;
+  if (!S.form.district && sa.district) S.form.district = sa.district;
+  if (!S.form.state && sa.state) S.form.state = sa.state;
+  if (!S.form.address && sa.address) S.form.address = sa.address;
+  ls.set("yc_form", S.form);
+}
 function openDrawer(view) {
   const target = view || "cart";
   if ((target === "wishlist" || target === "checkout" || target === "orders") && !S.authToken) {
@@ -615,12 +629,7 @@ function openDrawer(view) {
   S.view = target; S.msg = ""; S.formErr = "";
   if (S.view === "checkout" && !S.cart.length) S.view = "cart";
   if (S.view === "checkout" && !S.idempotencyKey) S.idempotencyKey = newId("idem");
-  if (S.view === "checkout" && S.user) {
-    if (!S.form.name) S.form.name = S.user.name || "";
-    if (!S.form.phone) S.form.phone = S.user.phone || "";
-    if (!S.form.email) S.form.email = S.user.email || "";
-    ls.set("yc_form", S.form);
-  }
+  if (S.view === "checkout" && S.user) applySavedAddress();
   drawerReturnFocus = document.activeElement;
   renderDrawer();
   $("#drawer").classList.add("on"); $("#overlay").classList.add("on");
@@ -644,7 +653,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && isOpen()
 
 function sumBox(t) {
   const left = S.settings.freeThreshold > 0 && t.subtotal < S.settings.freeThreshold ? S.settings.freeThreshold - t.subtotal : 0;
-  return `<div class="sum"><div><span>Subtotal</span><span>${inr(t.subtotal)}</span></div>${t.savings > 0 ? `<div><span>Discount savings</span><span style="color:var(--ok)">−${inr(t.savings)}</span></div>` : ""}<div><span>Delivery</span><span>${t.delivery ? inr(t.delivery) : "Free"}</span></div><div class="total"><span>Total</span><span>${inr(t.total)}</span></div>${left ? `<p class="hint">Add ${inr(left)} more for free delivery.</p>` : ""}</div>`;
+  return `<div class="sum"><div><span>Subtotal</span><span>${inr(t.subtotal)}</span></div>${t.savings > 0 ? `<div><span>Discount savings</span><span style="color:var(--ok)">−${inr(t.savings)}</span></div>` : ""}${t.giftWrap > 0 ? `<div><span>Gift Wrapping &amp; Note</span><span>${inr(t.giftWrap)}</span></div>` : ""}<div><span>Delivery</span><span>${t.delivery ? inr(t.delivery) : "Free"}</span></div><div class="total"><span>Total</span><span>${inr(t.total)}</span></div>${left ? `<p class="hint">Add ${inr(left)} more for free delivery.</p>` : ""}</div>`;
 }
 function renderDrawer() {
   const body = $("#drawerBody"), title = $("#drawerTitle"), t = totals();
@@ -681,6 +690,12 @@ function renderDrawer() {
       <div class="two-field-row">${fld("district", "District", `<input id="f_district" name="district" value="${v("district")}">`)}${fld("state", "State", `<input id="f_state" name="state" value="${v("state")}">`)}</div>
       ${fld("address", "House, street and landmark", `<textarea id="f_address" name="address" rows="3" maxlength="300" autocomplete="street-address">${v("address")}</textarea>`)}
       ${fld("notes", "Notes (optional)", `<textarea id="f_notes" name="notes" rows="2" maxlength="300">${v("notes")}</textarea>`)}
+      <div class="gift-wrap-box">
+        <label class="gift-wrap-toggle"><input type="checkbox" id="f_giftWrap" name="giftWrap" ${f.giftWrap ? "checked" : ""}> 🎁 Add Gift Wrapping &amp; Handwritten Note (+₹49)</label>
+        <div id="giftNoteWrap" ${f.giftWrap ? "" : "hidden"} style="margin-top:.55rem">
+          <input id="f_giftNote" name="giftNote" maxlength="200" placeholder="Write your handwritten gift message (optional)" value="${v("giftNote")}">
+        </div>
+      </div>
       <div class="field"><label>Payment method</label><div class="pay-methods">
         ${availPay.includes("razorpay") ? `<label class="pay-option${S.paymentMethod === "razorpay" ? " selected" : ""}"><input type="radio" name="paymentMethod" value="razorpay" ${S.paymentMethod === "razorpay" ? "checked" : ""}><div><strong>Online Payment (Razorpay)</strong><small>UPI, Debit/Credit cards, Net banking &amp; Wallets</small></div></label>` : ""}
         ${availPay.includes("upi_scanner") ? `<label class="pay-option${S.paymentMethod === "upi_scanner" ? " selected" : ""}"><input type="radio" name="paymentMethod" value="upi_scanner" ${S.paymentMethod === "upi_scanner" ? "checked" : ""}><div><strong>UPI QR Scanner (Prepaid)</strong><small>Scan our PhonePe / GPay / Paytm QR and confirm on WhatsApp</small></div></label>` : ""}
@@ -782,6 +797,12 @@ function buildOrderBillPdfBlob(o) {
   });
   hr();
   draw(`Subtotal: Rs. ${subtotal}`, { gap: 14 });
+  if (o.giftWrapCharge) {
+    draw(`Gift Wrapping & Note: Rs. ${o.giftWrapCharge}`, { gap: 14 });
+    if (o.giftNote) {
+      for (const ln of wrapPdfLines(`Gift Note: ${o.giftNote}`, 76)) draw(ln, { size: 9, gap: 12 });
+    }
+  }
   draw(`Delivery: ${o.delivery ? `Rs. ${o.delivery}` : "Free"}`, { gap: 15 });
   draw(`GRAND TOTAL: Rs. ${o.total}`, { size: 13, bold: true, gap: 20 });
   hr();
@@ -843,7 +864,7 @@ function printOrderBillHtml(o) {
   const destination = [o.customer?.address, o.customer?.locality, o.customer?.district, o.customer?.state].filter(Boolean).join(", ");
   const methodLabel = o.paymentMethod === "cod" ? "Cash on Delivery" : o.paymentMethod === "upi_on_delivery" ? "UPI on Delivery" : o.paymentMethod === "upi_scanner" ? "UPI QR Scanner" : "Razorpay";
   const subtotal = o.subtotal ?? Math.max(0, (o.total || 0) - (o.delivery || 0));
-  w.document.write(`<!doctype html><html><head><title>YARNICORN Bill ${esc(o.orderNo)}</title><style>body{font-family:Arial,sans-serif;padding:28px;color:#333;max-width:720px;margin:0 auto}h1{margin:0 0 4px;color:#a64d69}.meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;border-bottom:2px dashed #eab7c5;padding-bottom:12px;margin-bottom:14px}.box{border:1px dashed #ccc;border-radius:10px;padding:12px;margin-bottom:14px}.code-box{background:#fff4f7;border:2px dashed #a64d69;border-radius:10px;padding:12px;text-align:center;margin-bottom:14px}.code-val{font-size:24px;font-weight:800;letter-spacing:5px;color:#a64d69}table{width:100%;border-collapse:collapse;margin-bottom:14px}th,td{border:1px solid #ddd;padding:8px;text-align:left}th{background:#faf5f7}.totals{text-align:right;font-size:15px;line-height:1.7}@media print{button{display:none}}</style></head><body><h1>✿ YARNICORN — Order Bill</h1><div class="meta"><div><strong>Order No:</strong> ${esc(o.orderNo)}<br><strong>Date:</strong> ${esc(new Date(o.createdAt || Date.now()).toLocaleString("en-IN"))}</div><div><strong>Payment:</strong> ${esc(methodLabel)} (${esc(o.paymentStatus)})<br><strong>Status:</strong> ${esc(o.orderStatus || "Order Placed")}${o.utr ? `<br><strong>UTR:</strong> ${esc(o.utr)}` : ""}${o.trackingId ? `<br><strong>India Post Tracking:</strong> ${esc(o.trackingId)}` : ""}</div></div>${o.deliveryCode ? `<div class="code-box"><div><strong>6-DIGIT DELIVERY VERIFICATION CODE</strong></div><div class="code-val">${esc(o.deliveryCode)}</div></div>` : ""}<div class="box"><strong>Deliver To:</strong><br>${esc(o.customer?.name)} · ${esc(o.customer?.phone)}${o.customer?.email ? ` · ${esc(o.customer.email)}` : ""}<br>${esc(destination)} - ${esc(o.customer?.pin)}${o.customer?.notes ? `<br><em>Customer Note: ${esc(o.customer.notes)}</em>` : ""}</div><table><thead><tr><th>Item</th><th>Options</th><th>Qty</th><th>Unit Price</th><th>Amount</th></tr></thead><tbody>${(o.items || []).map((i) => `<tr><td>${esc(i.name)}${i.note ? `<br><small>Note: ${esc(i.note)}</small>` : ""}</td><td>${esc(optionsText(i.options || { Colour: i.color }) || "—")}</td><td>${i.qty}</td><td>${inr(i.price || 0)}</td><td>${inr((i.price || 0) * i.qty)}</td></tr>`).join("")}</tbody></table><div class="totals"><div>Subtotal: ${inr(subtotal)}</div><div>Delivery: ${o.delivery ? inr(o.delivery) : "Free"}</div><div style="font-size:18px;font-weight:800;color:#a64d69">Grand Total: ${inr(o.total)}</div></div><p style="margin-top:20px;font-size:12px;color:#777;text-align:center">Thank you for supporting handmade crochet in India · YARNICORN</p><button id="printBtn" type="button" style="padding:10px 20px;font-size:15px;cursor:pointer">Print / Save PDF</button></body></html>`);
+  w.document.write(`<!doctype html><html><head><title>YARNICORN Bill ${esc(o.orderNo)}</title><style>body{font-family:Arial,sans-serif;padding:28px;color:#333;max-width:720px;margin:0 auto}h1{margin:0 0 4px;color:#a64d69}.meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;border-bottom:2px dashed #eab7c5;padding-bottom:12px;margin-bottom:14px}.box{border:1px dashed #ccc;border-radius:10px;padding:12px;margin-bottom:14px}.code-box{background:#fff4f7;border:2px dashed #a64d69;border-radius:10px;padding:12px;text-align:center;margin-bottom:14px}.code-val{font-size:24px;font-weight:800;letter-spacing:5px;color:#a64d69}table{width:100%;border-collapse:collapse;margin-bottom:14px}th,td{border:1px solid #ddd;padding:8px;text-align:left}th{background:#faf5f7}.totals{text-align:right;font-size:15px;line-height:1.7}@media print{button{display:none}}</style></head><body><h1>✿ YARNICORN — Order Bill</h1><div class="meta"><div><strong>Order No:</strong> ${esc(o.orderNo)}<br><strong>Date:</strong> ${esc(new Date(o.createdAt || Date.now()).toLocaleString("en-IN"))}</div><div><strong>Payment:</strong> ${esc(methodLabel)} (${esc(o.paymentStatus)})<br><strong>Status:</strong> ${esc(o.orderStatus || "Order Placed")}${o.utr ? `<br><strong>UTR:</strong> ${esc(o.utr)}` : ""}${o.trackingId ? `<br><strong>India Post Tracking:</strong> ${esc(o.trackingId)}` : ""}</div></div>${o.deliveryCode ? `<div class="code-box"><div><strong>6-DIGIT DELIVERY VERIFICATION CODE</strong></div><div class="code-val">${esc(o.deliveryCode)}</div></div>` : ""}<div class="box"><strong>Deliver To:</strong><br>${esc(o.customer?.name)} · ${esc(o.customer?.phone)}${o.customer?.email ? ` · ${esc(o.customer.email)}` : ""}<br>${esc(destination)} - ${esc(o.customer?.pin)}${o.customer?.notes ? `<br><em>Customer Note: ${esc(o.customer.notes)}</em>` : ""}</div><table><thead><tr><th>Item</th><th>Options</th><th>Qty</th><th>Unit Price</th><th>Amount</th></tr></thead><tbody>${(o.items || []).map((i) => `<tr><td>${esc(i.name)}${i.note ? `<br><small>Note: ${esc(i.note)}</small>` : ""}</td><td>${esc(optionsText(i.options || { Colour: i.color }) || "—")}</td><td>${i.qty}</td><td>${inr(i.price || 0)}</td><td>${inr((i.price || 0) * i.qty)}</td></tr>`).join("")}</tbody></table><div class="totals"><div>Subtotal: ${inr(subtotal)}</div>${o.giftWrapCharge ? `<div>Gift Wrapping &amp; Note: ${inr(o.giftWrapCharge)}${o.giftNote ? ` (${esc(o.giftNote)})` : ""}</div>` : ""}<div>Delivery: ${o.delivery ? inr(o.delivery) : "Free"}</div><div style="font-size:18px;font-weight:800;color:#a64d69">Grand Total: ${inr(o.total)}</div></div><p style="margin-top:20px;font-size:12px;color:#777;text-align:center">Thank you for supporting handmade crochet in India · YARNICORN</p><button id="printBtn" type="button" style="padding:10px 20px;font-size:15px;cursor:pointer">Print / Save PDF</button></body></html>`);
   w.document.close();
   w.document.getElementById("printBtn")?.addEventListener("click", () => w.print());
 }
@@ -870,6 +891,7 @@ function renderDone(body, title) {
     ``,
     `*Bill Summary:*`,
     `Subtotal: ${inr(subtotal)}`,
+    ...(o.giftWrapCharge ? [`Gift Wrapping & Note: ${inr(o.giftWrapCharge)}${o.giftNote ? ` ("${o.giftNote}")` : ""}`] : []),
     `Delivery: ${o.delivery ? inr(o.delivery) : "Free"}`,
     `*Grand Total: ${inr(o.total)}*`,
     `Payment: ${methodLabel} (${o.paymentStatus})`,
@@ -978,13 +1000,19 @@ $("#drawerBody").addEventListener("click", async (e) => {
   else if (a === "paynow") { S.msg = ""; startRazorpay(); }
 });
 $("#drawerBody").addEventListener("input", (e) => {
-  if (e.target.name && S.view === "checkout" && e.target.name !== "paymentMethod") {
+  if (e.target.name && S.view === "checkout" && e.target.name !== "paymentMethod" && e.target.name !== "giftWrap") {
     if (e.target.name === "pin") e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6);
     S.form[e.target.name] = e.target.value; ls.set("yc_form", S.form);
     if (e.target.name === "pin") queuePincodeLookup(e.target.value);
   }
 });
 $("#drawerBody").addEventListener("change", (e) => {
+  if (e.target.name === "giftWrap") {
+    S.form.giftWrap = e.target.checked;
+    ls.set("yc_form", S.form);
+    renderDrawer();
+    return;
+  }
   if (e.target.name === "paymentMethod") { S.paymentMethod = e.target.value; renderDrawer(); return; }
   const option = e.target.closest("[data-option-group]");
   if (option) {
@@ -1053,9 +1081,18 @@ async function placeOrder() {
       method: "POST",
       body: JSON.stringify({
         customer: S.form, items: S.cart.map(({ id, color, options, note, qty }) => ({ id, color, options, note, qty })),
+        giftWrap: !!S.form.giftWrap, giftNote: S.form.giftNote || "",
         paymentMethod: S.paymentMethod, idempotencyKey: S.idempotencyKey,
       }),
     });
+    if (S.user) {
+      S.user.savedAddress = {
+        name: S.form.name, phone: S.form.phone, email: S.form.email,
+        pin: S.form.pin, locality: S.form.locality, district: S.form.district,
+        state: S.form.state, address: S.form.address,
+      };
+      ls.set("yc_auth", { token: S.authToken, user: S.user });
+    }
     S.order = d.order; S.rz = d.razorpay; S.cart = []; saveCart();
     S.idempotencyKey = ""; S.msg = ""; S.view = "done";
     renderCount(); renderDrawer(); load();
@@ -1284,15 +1321,92 @@ $("#authBody")?.addEventListener("submit", async (e) => {
     renderAuthDialog();
   }
 });
+function openCustomOrderDialog(prefillItem = "") {
+  const dlg = $("#customOrderDialog");
+  if (!dlg) return;
+  if (prefillItem && $("#co_item")) $("#co_item").value = prefillItem;
+  if (!dlg.open) dlg.showModal();
+}
+$("#customOrderClose")?.addEventListener("click", () => $("#customOrderDialog").close());
+$("#customOrderDialog")?.addEventListener("click", (e) => { if (e.target === $("#customOrderDialog")) $("#customOrderDialog").close(); });
+$("#customOrderForm")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const d = Object.fromEntries(fd.entries());
+  const msg = [
+    `*YARNICORN — CUSTOM ORDER REQUEST*`,
+    `Customer: ${S.user?.name || "Customer"} (${S.user?.phone || ""})`,
+    `Item / Idea: ${d.item || ""}`,
+    d.colors ? `Preferred Colours: ${d.colors}` : "",
+    d.budget ? `Approx. Budget: ₹${d.budget}` : "",
+    d.targetDate ? `Needed By: ${d.targetDate}` : "",
+    d.details ? `Details / Note: ${d.details}` : "",
+  ].filter(Boolean).join("\n");
+  $("#customOrderDialog").close();
+  window.open(`https://wa.me/${S.settings.whatsapp}?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
+});
 $("#customWa")?.addEventListener("click", (e) => {
   e.preventDefault();
-  const href = $("#customWa").getAttribute("href");
-  requireCustomerAuth(() => { window.open(href, "_blank", "noopener"); });
+  requireCustomerAuth(() => openCustomOrderDialog(""));
+});
+
+/* ---------- Customer Reviews ---------- */
+S.reviews = [];
+function renderReviews() {
+  const grid = $("#reviewsGrid");
+  if (!grid) return;
+  if (!S.reviews.length) {
+    grid.innerHTML = `<article class="stitched review-card"><div class="review-stars">★★★★★</div><strong>Be the first to review!</strong><p class="muted">Ordered a handmade piece? Tap "Write a Review" above to share your experience.</p></article>`;
+    return;
+  }
+  grid.innerHTML = S.reviews.slice(0, 6).map((r) => `<article class="stitched review-card">
+    <div class="review-stars" aria-label="${r.rating} out of 5 stars">${"★".repeat(r.rating)}${"☆".repeat(5 - r.rating)}</div>
+    <strong>${esc(r.name)}</strong>
+    ${r.productName ? `<small class="muted">${esc(r.productName)}</small>` : ""}
+    <p style="margin:.2rem 0 0">${esc(r.comment)}</p>
+  </article>`).join("");
+}
+async function loadReviews() {
+  try {
+    const d = await api("/reviews");
+    S.reviews = d.reviews || [];
+  } catch { S.reviews = []; }
+  renderReviews();
+}
+$("#writeReviewBtn")?.addEventListener("click", () => {
+  requireCustomerAuth(() => {
+    const err = $("#reviewErr");
+    if (err) { err.hidden = true; err.textContent = ""; }
+    if (!$("#reviewDialog").open) $("#reviewDialog").showModal();
+  });
+});
+$("#reviewClose")?.addEventListener("click", () => $("#reviewDialog").close());
+$("#reviewDialog")?.addEventListener("click", (e) => { if (e.target === $("#reviewDialog")) $("#reviewDialog").close(); });
+$("#reviewForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const payload = Object.fromEntries(fd.entries());
+  const btn = $("#reviewSubmitBtn"), err = $("#reviewErr");
+  if (btn) { btn.disabled = true; btn.textContent = "Posting…"; }
+  if (err) err.hidden = true;
+  try {
+    const res = await api("/reviews", { method: "POST", body: JSON.stringify(payload) });
+    S.reviews.unshift(res.review);
+    renderReviews();
+    e.target.reset();
+    $("#reviewDialog").close();
+    toast("Thank you for your review! 🧶");
+  } catch (ex) {
+    if (err) { err.textContent = ex.message; err.hidden = false; }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Post Review"; }
+  }
 });
 
 /* ---------- start ---------- */
 renderAccountBtn();
 renderCount();
 load();
+loadReviews();
 setInterval(load, 300000);
 })();

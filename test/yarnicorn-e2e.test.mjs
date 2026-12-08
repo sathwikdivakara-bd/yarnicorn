@@ -413,3 +413,56 @@ test("Password rules, password reset, customer account delete, and admin order d
     assert.equal(delCust.status, 200);
   } finally { restore(); }
 });
+
+test("Gift wrapping fee, saved address auto-fill, and customer reviews work", async () => {
+  const restore = setupEnv();
+  try {
+    const store = new MemoryStore();
+    const handler = createApiHandler(() => store);
+    const custToken = await registerCustomer(handler, { name: "Meera Nair", phone: "9876501234", email: "meera@example.com" });
+
+    // Place order with gift wrap
+    const orderRes = await handler(new Request("https://shop.test/api/order", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-customer-token": custToken },
+      body: JSON.stringify({
+        customer: {
+          name: "Meera Nair", phone: "9876501234", email: "meera@example.com",
+          address: "22 Rose Lane", pin: "560001", locality: "MG Road", district: "Bengaluru", state: "Karnataka",
+        },
+        items: [{ id: "p_sunflower", qty: 1 }],
+        giftWrap: true,
+        giftNote: "Happy Birthday!",
+        paymentMethod: "upi_scanner",
+      }),
+    }));
+    assert.equal(orderRes.status, 201);
+    const { order } = await orderRes.json();
+    assert.equal(order.giftWrap, true);
+    assert.equal(order.giftWrapCharge, 49);
+    assert.equal(order.giftNote, "Happy Birthday!");
+    assert.equal(order.total, order.subtotal + 49 + order.delivery);
+
+    // Login returns savedAddress for auto-fill
+    const loginRes = await handler(new Request("https://shop.test/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ identifier: "9876501234", password: "secret123" }),
+    }));
+    assert.equal(loginRes.status, 200);
+    const { user } = await loginRes.json();
+    assert.equal(user.savedAddress?.pin, "560001");
+    assert.equal(user.savedAddress?.address, "22 Rose Lane");
+
+    // Customer posts a review and public GET /reviews lists it
+    const revPost = await handler(new Request("https://shop.test/api/reviews", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-customer-token": custToken },
+      body: JSON.stringify({ rating: 5, productName: "Sunflower Pot", comment: "Super cute handmade gift!" }),
+    }));
+    assert.equal(revPost.status, 201);
+    const revList = await (await handler(new Request("https://shop.test/api/reviews"))).json();
+    assert.equal(revList.reviews.length, 1);
+    assert.equal(revList.reviews[0].rating, 5);
+  } finally { restore(); }
+});

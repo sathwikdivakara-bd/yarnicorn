@@ -392,7 +392,7 @@ const pubProduct = (p) => {
 
 const pubOrder = (o) => ({
   orderNo: o.orderNo, createdAt: o.createdAt, updatedAt: o.updatedAt || o.createdAt, customer: o.customer, items: o.items,
-  subtotal: o.subtotal, discount: o.discount || 0, delivery: o.delivery, total: o.total,
+  subtotal: o.subtotal, discount: o.discount || 0, giftWrap: !!o.giftWrap, giftWrapCharge: o.giftWrapCharge || 0, giftNote: o.giftNote || "", delivery: o.delivery, total: o.total,
   paymentStatus: o.paymentStatus, orderStatus: o.orderStatus, paymentMethod: o.paymentMethod || "upi_scanner",
   deliveryCode: o.deliveryCode || "", trackingId: o.trackingId || "", utr: o.utr || "",
   estimatedDelivery: o.estimatedDelivery || "Made in 3–7 days · Delivery in 4–8 days after dispatch",
@@ -404,6 +404,7 @@ const pubTrackedOrder = (o) => ({
   orderNo: o.orderNo, createdAt: o.createdAt, updatedAt: o.updatedAt || o.createdAt,
   paymentStatus: o.paymentStatus, orderStatus: o.orderStatus, paymentMethod: o.paymentMethod || "upi_scanner",
   deliveryCode: o.deliveryCode || "", trackingId: o.trackingId || "", utr: o.utr || "",
+  giftWrap: !!o.giftWrap, giftWrapCharge: o.giftWrapCharge || 0, giftNote: o.giftNote || "",
   estimatedDelivery: o.estimatedDelivery || "Made in 3–7 days · Delivery in 4–8 days after dispatch",
   items: o.items.map(({ name, color, qty, options, note, price }) => ({
     name, color, qty, price, ...(options ? { options } : {}), ...(note ? { note } : {}),
@@ -588,7 +589,7 @@ async function customerLogin(req, s) {
     await sleep(400);
     bad(401, "Invalid phone/email or password");
   }
-  const pubUser = { name: user.name, phone: user.phone, email: user.email };
+  const pubUser = { name: user.name, phone: user.phone, email: user.email, savedAddress: user.savedAddress || null };
   return J({ token: makeCustomerToken(pubUser), user: pubUser });
 }
 
@@ -759,6 +760,9 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
 
   const items = [...lines.values()];
   const subtotal = items.reduce((t, i) => t + i.price * i.qty, 0);
+  const giftWrap = !!b.giftWrap;
+  const giftWrapCharge = giftWrap ? 49 : 0;
+  const giftNote = giftWrap ? clean(b.giftNote, 200) : "";
   const delivery = settings.freeThreshold > 0 && subtotal >= settings.freeThreshold ? 0 : settings.deliveryCharge;
   const d = new Date();
   const orderNo = `YC-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
@@ -773,8 +777,11 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
     items,
     subtotal,
     discount: discountTotal,
+    giftWrap,
+    giftWrapCharge,
+    giftNote,
     delivery,
-    total: subtotal + delivery,
+    total: subtotal + giftWrapCharge + delivery,
     paymentStatus: "Pending",
     orderStatus: isPayOnDelivery ? "Confirmed" : "Order Placed",
     razorpayOrderId: "",
@@ -807,6 +814,22 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
   }
 
   await saveOrder(s, order);
+  try {
+    const cust = await s.get(`customer:${authUser.phone}`, { type: "json" });
+    if (cust) {
+      cust.savedAddress = {
+        name: customer.name,
+        phone: customer.phone,
+        email: customer.email,
+        pin: customer.pin,
+        locality: customer.locality,
+        district: customer.district,
+        state: customer.state,
+        address: customer.address,
+      };
+      await s.setJSON(`customer:${authUser.phone}`, cust);
+    }
+  } catch { /* non-fatal */ }
   if (idempotencyKey.length >= 8) {
     await s.setJSON(`idem:${shaHex(idempotencyKey)}`, { orderNo, createdAt: d.toISOString() });
   }
@@ -1267,6 +1290,50 @@ async function adminSettingsSave(req, s) {
   return J({ settings: next });
 }
 
+async function listReviews(s) {
+  const rows = await s.get("reviews", { type: "json" });
+  const reviews = Array.isArray(rows) ? rows : [];
+  return J({ reviews: reviews.map(({ id, name, productName, rating, comment, createdAt }) => ({ id, name, productName, rating, comment, createdAt })) });
+}
+
+async function submitReview(req, s) {
+  const user = requireCustomer(req);
+  await rateLimit(s, req, "review", 10, 60 * 60 * 1000);
+  const b = await readBody(req, 3000);
+  const rating = int(b.rating, 1, 5, 0);
+  const comment = clean(b.comment, 400);
+  const productName = clean(b.productName, 80);
+  if (!rating) bad(400, "Select a rating between 1 and 5 stars");
+  if (comment.length < 5) bad(400, "Please write at least 5 characters for your review");
+  const review = {
+    id: `rev_${Date.now().toString(36)}_${crypto.randomBytes(2).toString("hex")}`,
+    name: user.name,
+    phone: user.phone,
+    productName,
+    rating,
+    comment,
+    createdAt: new Date().toISOString(),
+  };
+  await withLock("reviews", async () => {
+    const cur = (await s.get("reviews", { type: "json" })) || [];
+    const next = [review, ...(Array.isArray(cur) ? cur : [])].slice(0, 100);
+    await s.setJSON("reviews", next);
+  });
+  const { id, name, productName: pn, rating: r, comment: c, createdAt } = review;
+  return J({ review: { id, name, productName: pn, rating: r, comment: c, createdAt } }, 201);
+}
+
+async function adminReviewDelete(url, s) {
+  const id = clean(url.searchParams.get("id"), 60);
+  if (!id) bad(400, "Missing review id");
+  await withLock("reviews", async () => {
+    const cur = (await s.get("reviews", { type: "json" })) || [];
+    const next = (Array.isArray(cur) ? cur : []).filter((r) => r.id !== id);
+    await s.setJSON("reviews", next);
+  });
+  return J({ deleted: true });
+}
+
 /* ---------- router ---------- */
 export function createApiHandler(storeFactory = store, runtime = {}) {
   const sendEmail = runtime.sendEmail || sendTransactionalEmail;
@@ -1306,8 +1373,15 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
       if (path === "/auth/register" && m === "POST") return await customerRegister(req, await getRequestStore());
       if (path === "/auth/login" && m === "POST") return await customerLogin(req, await getRequestStore());
       if (path === "/auth/reset-password" && m === "POST") return await customerResetPassword(req, await getRequestStore());
-      if (path === "/auth/me" && m === "GET") return J({ user: requireCustomer(req) });
+      if (path === "/auth/me" && m === "GET") {
+        const u = requireCustomer(req);
+        const s = await getRequestStore();
+        const stored = await s.get(`customer:${u.phone}`, { type: "json" });
+        return J({ user: { ...u, savedAddress: stored?.savedAddress || null } });
+      }
       if (path === "/auth/me" && m === "DELETE") return await customerDeleteAccount(req, await getRequestStore());
+      if (path === "/reviews" && m === "GET") return await listReviews(await getRequestStore());
+      if (path === "/reviews" && m === "POST") return await submitReview(req, await getRequestStore());
       if (path === "/my-orders" && m === "GET") return await customerOrders(req, await getRequestStore());
       if (path === "/order" && m === "POST") return await placeOrder(req, await getRequestStore(), emailOpts);
       if (path === "/order/utr" && m === "POST") return await submitOrderUtr(req, await getRequestStore());
@@ -1354,6 +1428,7 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
         if (path === "/admin/settings" && m === "POST") return await adminSettingsSave(req, s);
         if (path === "/admin/upi-qr" && m === "POST") return await adminUpiQrUpload(req, s);
         if (path === "/admin/upi-qr" && m === "DELETE") return await adminUpiQrDelete(s);
+        if (path === "/admin/review" && m === "DELETE") return await adminReviewDelete(url, s);
       }
       return J({ error: "Not found" }, 404);
     } catch (e) {

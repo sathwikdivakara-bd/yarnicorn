@@ -572,6 +572,18 @@ select, input, textarea {
   background: var(--card); border: 1.5px dashed var(--stitch); border-radius: 14px;
   padding: .8rem; margin-bottom: .7rem; font-size: .88rem;
 }
+.reviews-head {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: .8rem; margin-bottom: 1.1rem;
+}
+.review-card { text-align: left !important; display: flex; flex-direction: column; gap: .35rem; }
+.review-stars { color: #d9822b; font-size: 1rem !important; letter-spacing: 2px; }
+.gift-wrap-box {
+  background: var(--baby-pink); border: 1.5px dashed var(--stitch); border-radius: 14px;
+  padding: .7rem .85rem; margin: .7rem 0;
+}
+.gift-wrap-toggle { display: flex; align-items: center; gap: .5rem; font-weight: 800; cursor: pointer; }
+.gift-wrap-toggle input { width: auto; }
 
 @media (max-width: 1140px) and (min-width: 801px) {
   .nav { justify-content: flex-start; gap: .45rem; }

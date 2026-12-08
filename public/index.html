@@ -25,7 +25,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Nunito:wght@400;500;600;700;800&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=8">
+  <link rel="stylesheet" href="/styles.css?v=9">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <script type="application/ld+json" id="storeSchema"></script>
   <script type="application/ld+json" id="productSchema"></script>
@@ -153,6 +153,14 @@
           <p>Want a different colour or a custom gift? Message us and we will stitch it your way.</p>
         </article>
       </div>
+    </section>
+
+    <section id="reviews" class="section">
+      <div class="reviews-head">
+        <h2 class="section-title" style="margin-bottom:0">Customer reviews</h2>
+        <button type="button" class="btn primary small" id="writeReviewBtn">✍️ Write a Review</button>
+      </div>
+      <div class="love-cards" id="reviewsGrid"></div>
     </section>
 
     <section id="about" class="section">
@@ -299,7 +307,44 @@
     <div id="authBody"></div>
   </dialog>
 
-  <script src="/app.js?v=9"></script>
+  <dialog class="quick-view auth-dialog" id="customOrderDialog" aria-labelledby="customOrderTitle">
+    <button class="icon-btn modal-close" id="customOrderClose" aria-label="Close custom order form">✕</button>
+    <h2 id="customOrderTitle">Custom Order Request</h2>
+    <p class="hint">Tell us what you'd like stitched and we'll send your request straight to WhatsApp.</p>
+    <form id="customOrderForm">
+      <div class="field"><label for="co_item">What would you like? *</label><input id="co_item" name="item" required maxlength="100" placeholder="e.g. Sunflower bouquet, tote bag, keychain"></div>
+      <div class="field"><label for="co_colors">Preferred Colours</label><input id="co_colors" name="colors" maxlength="100" placeholder="e.g. Lavender & cream"></div>
+      <div class="two-field-row">
+        <div class="field"><label for="co_budget">Approx. Budget (₹)</label><input id="co_budget" name="budget" inputmode="numeric" maxlength="20" placeholder="e.g. 500"></div>
+        <div class="field"><label for="co_date">Needed By (optional)</label><input id="co_date" name="targetDate" type="date"></div>
+      </div>
+      <div class="field"><label for="co_details">Size, Gift Note or Details</label><textarea id="co_details" name="details" rows="3" maxlength="300" placeholder="Any name tag, size, or occasion details"></textarea></div>
+      <button type="submit" class="btn wa" style="width:100%">Send Custom Order on WhatsApp</button>
+    </form>
+  </dialog>
+
+  <dialog class="quick-view auth-dialog" id="reviewDialog" aria-labelledby="reviewTitle">
+    <button class="icon-btn modal-close" id="reviewClose" aria-label="Close review form">✕</button>
+    <h2 id="reviewTitle">Write a Review</h2>
+    <p class="hint">Share your experience with YARNICORN handmade crochet.</p>
+    <form id="reviewForm">
+      <div class="field"><label for="rv_rating">Rating *</label>
+        <select id="rv_rating" name="rating" required>
+          <option value="5">★★★★★ (5/5 — Loved it!)</option>
+          <option value="4">★★★★☆ (4/5 — Great)</option>
+          <option value="3">★★★☆☆ (3/5 — Good)</option>
+          <option value="2">★★☆☆☆ (2/5 — Okay)</option>
+          <option value="1">★☆☆☆☆ (1/5 — Needs work)</option>
+        </select>
+      </div>
+      <div class="field"><label for="rv_product">Product (optional)</label><input id="rv_product" name="productName" maxlength="80" placeholder="e.g. Sunflower Pot, Crochet Tote"></div>
+      <div class="field"><label for="rv_comment">Your Review *</label><textarea id="rv_comment" name="comment" rows="3" required minlength="5" maxlength="400" placeholder="Tell us what you loved about your piece!"></textarea></div>
+      <div class="msg" id="reviewErr" hidden></div>
+      <button type="submit" class="btn primary" style="width:100%" id="reviewSubmitBtn">Post Review</button>
+    </form>
+  </dialog>
+
+  <script src="/app.js?v=10"></script>
 </body>
 
 </html>
