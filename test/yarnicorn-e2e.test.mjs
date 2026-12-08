@@ -57,7 +57,7 @@ function makeMailer() {
   };
 }
 
-async function registerCustomer(handler, { name = "Ananya Sharma", phone = "9876543210", email = "ananya@example.com", password = "secret-password" } = {}) {
+async function registerCustomer(handler, { name = "Ananya Sharma", phone = "9876543210", email = "ananya@example.com", password = "secret123" } = {}) {
   const regRes = await handler(new Request("https://shop.test/api/auth/register", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -327,5 +327,89 @@ test("Unauthorized admin requests are rejected and newsletter/contact endpoints 
       body: JSON.stringify({ name: "Priya", email: "priya@example.com", message: "Can I order a lavender sunflower bouquet?" }),
     }));
     assert.equal(contact.status, 201);
+  } finally { restore(); }
+});
+
+test("Password rules, password reset, customer account delete, and admin order delete work", async () => {
+  const restore = setupEnv();
+  try {
+    const store = new MemoryStore();
+    const handler = createApiHandler(() => store);
+
+    // Weak password rejected
+    const weakRes = await handler(new Request("https://shop.test/api/auth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Test User", phone: "9876543211", email: "pw@example.com", password: "onlyletters" }),
+    }));
+    assert.equal(weakRes.status, 400);
+
+    // Valid registration
+    const custToken = await registerCustomer(handler, { name: "Test User", phone: "9876543211", email: "pw@example.com" });
+
+    // Place an order
+    const orderRes = await handler(new Request("https://shop.test/api/order", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-customer-token": custToken },
+      body: JSON.stringify({
+        customer: {
+          name: "Test User", phone: "9876543211", email: "pw@example.com",
+          address: "10 MG Road", pin: "560001", district: "Bengaluru", state: "Karnataka",
+        },
+        items: [{ id: "p_crochet_bag", qty: 1 }],
+        paymentMethod: "upi_scanner",
+      }),
+    }));
+    assert.equal(orderRes.status, 201);
+    const { order } = await orderRes.json();
+
+    // Reset password with mismatched email fails
+    const badReset = await handler(new Request("https://shop.test/api/auth/reset-password", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ phone: "9876543211", email: "wrong@example.com", password: "NewPass99" }),
+    }));
+    assert.equal(badReset.status, 400);
+
+    // Reset password succeeds and allows login with new password
+    const okReset = await handler(new Request("https://shop.test/api/auth/reset-password", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ phone: "9876543211", email: "pw@example.com", password: "NewPass99" }),
+    }));
+    assert.equal(okReset.status, 200);
+
+    const loginNew = await handler(new Request("https://shop.test/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ identifier: "9876543211", password: "NewPass99" }),
+    }));
+    assert.equal(loginNew.status, 200);
+
+    // Admin deletes the order
+    const adminLoginRes = await handler(new Request("https://shop.test/api/admin/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: process.env.ADMIN_PASSWORD }),
+    }));
+    const { token: adminToken } = await adminLoginRes.json();
+    const delOrder = await handler(new Request(`https://shop.test/api/admin/order?orderNo=${encodeURIComponent(order.orderNo)}`, {
+      method: "DELETE",
+      headers: { "x-token": adminToken },
+    }));
+    assert.equal(delOrder.status, 200);
+
+    const ordersAfter = await handler(new Request("https://shop.test/api/admin/orders", {
+      headers: { "x-token": adminToken },
+    }));
+    const { orders } = await ordersAfter.json();
+    assert.equal(orders.some((o) => o.orderNo === order.orderNo), false);
+
+    // Customer deletes account
+    const delCust = await handler(new Request("https://shop.test/api/auth/me", {
+      method: "DELETE",
+      headers: { "x-customer-token": custToken },
+    }));
+    assert.equal(delCust.status, 200);
   } finally { restore(); }
 });

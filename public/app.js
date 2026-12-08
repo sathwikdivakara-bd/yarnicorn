@@ -665,7 +665,7 @@ function renderDrawer() {
     body.innerHTML = S.cart.map((l, i) => {
       const p = pById(l.id); if (!p) return ""; const price = unitPrice(p, l.options);
       return `<div class="line"><div class="mini">${p.image ? `<img src="${esc(p.image)}" alt="">` : esc(p.emoji)}</div><div><strong>${esc(p.name)}</strong><small>${esc(optionsText(l.options))} · ${inr(price)}${l.note ? `<br>Personalisation: ${esc(l.note)}` : ""}</small><div class="qty" style="margin-top:.3rem"><button type="button" data-d="minus" data-i="${i}" aria-label="Decrease">−</button><span>${l.qty}</span><button type="button" data-d="plus" data-i="${i}" aria-label="Increase" ${inCart(p.id) >= p.stock ? "disabled" : ""}>+</button></div><button type="button" class="link-btn" data-d="del" data-i="${i}">Remove</button></div><strong>${inr(price * l.qty)}</strong></div>`;
-    }).join("") + sumBox(t) + `<div class="stack"><button type="button" class="btn primary" style="width:100%" data-d="checkout">Checkout</button><button type="button" class="btn ghost" style="width:100%" data-d="close">Continue shopping</button></div>`;
+    }).join("") + sumBox(t) + `<div class="stack"><button type="button" class="btn primary" style="width:100%" data-d="checkout">Checkout</button><div class="row"><button type="button" class="btn ghost small" style="flex:1" data-d="close">Continue shopping</button><button type="button" class="btn ghost small" style="flex:1;color:var(--danger)" data-d="clear">Clear cart</button></div></div>`;
   } else if (S.view === "checkout") {
     title.textContent = "Checkout";
     const f = S.form, v = (k) => esc(f[k] || "");
@@ -790,6 +790,7 @@ $("#drawerBody").addEventListener("click", async (e) => {
   else if (a === "minus" && l) { l.qty = Math.max(1, l.qty - 1); saveCart(); renderDrawer(); renderCount(); renderGrid(); }
   else if (a === "plus" && l) { const p = pById(l.id); if (p && inCart(p.id) < p.stock) l.qty++; else toast("That is all we have in stock"); saveCart(); renderDrawer(); renderCount(); renderGrid(); }
   else if (a === "del" && l) { S.cart.splice(i, 1); saveCart(); renderDrawer(); renderCount(); renderGrid(); }
+  else if (a === "clear" && confirm("Clear all items from your cart?")) { S.cart = []; saveCart(); renderDrawer(); renderCount(); renderGrid(); }
   else if (a === "checkout") { openDrawer("checkout"); }
   else if (a === "cart") { S.view = "cart"; renderDrawer(); }
   else if (a === "paynow") { S.msg = ""; startRazorpay(); }
@@ -939,6 +940,24 @@ function openAuthDialog() {
   renderAuthDialog();
   if (!$("#authDialog").open) $("#authDialog").showModal();
 }
+function pwToggleBtnHtml() {
+  return `<button type="button" class="pw-toggle" aria-label="Show password" aria-pressed="false" title="Show password">
+    <svg data-eye="open" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+    <svg data-eye="closed" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+  </button>`;
+}
+function checkPasswordRules(pw) {
+  const p = String(pw || "");
+  return { len: p.length >= 6, letter: /[A-Za-z]/.test(p), num: /\d/.test(p) };
+}
+function updatePasswordChecklist(pw) {
+  const r = checkPasswordRules(pw);
+  const elLen = $("#pwRuleLen"), elLet = $("#pwRuleLetter"), elNum = $("#pwRuleNum");
+  if (elLen) { elLen.classList.toggle("ok", r.len); elLen.querySelector("span").textContent = r.len ? "✓" : "○"; }
+  if (elLet) { elLet.classList.toggle("ok", r.letter); elLet.querySelector("span").textContent = r.letter ? "✓" : "○"; }
+  if (elNum) { elNum.classList.toggle("ok", r.num); elNum.querySelector("span").textContent = r.num ? "✓" : "○"; }
+  return r.len && r.letter && r.num;
+}
 function renderAuthDialog() {
   const body = $("#authBody");
   if (!body) return;
@@ -948,10 +967,34 @@ function renderAuthDialog() {
       <div class="stack" style="margin-top:1rem">
         <button type="button" class="btn primary" id="openMyOrdersBtn">View My Orders</button>
         <button type="button" class="btn ghost" id="customerLogoutBtn">Log out</button>
+        <button type="button" class="btn ghost small" style="color:var(--danger)" id="customerDeleteBtn">Delete account</button>
       </div>`;
     return;
   }
-  const isReg = S.authMode === "register";
+  const mode = S.authMode;
+  if (mode === "reset") {
+    body.innerHTML = `<h2 id="authTitle">Reset your password</h2>
+      <p class="hint">Verify your registered phone &amp; email to set a new password.</p>
+      <form id="authForm">
+        <div class="field"><label for="a_rphone">Registered Phone (10 digits)</label><input id="a_rphone" name="phone" inputmode="numeric" required maxlength="14"></div>
+        <div class="field"><label for="a_remail">Registered Email</label><input id="a_remail" name="email" type="email" required maxlength="120"></div>
+        <div class="field"><label for="a_pass">New Password</label>
+          <div class="pw-wrap"><input id="a_pass" name="password" type="password" autocomplete="new-password" required minlength="6" maxlength="100">${pwToggleBtnHtml()}</div>
+          <ul class="pw-rules" aria-live="polite">
+            <li id="pwRuleLen"><span>○</span> At least 6 characters</li>
+            <li id="pwRuleLetter"><span>○</span> At least 1 letter (A–Z)</li>
+            <li id="pwRuleNum"><span>○</span> At least 1 number (0–9)</li>
+          </ul>
+        </div>
+        <div class="msg" id="authErr" ${S.authErr ? "" : "hidden"}>${esc(S.authErr)}</div>
+        <div class="stack">
+          <button type="submit" class="btn primary" style="width:100%" id="authSubmitBtn">Reset password &amp; login</button>
+          <button type="button" class="btn ghost small" data-auth-mode="login">← Back to Login</button>
+        </div>
+      </form>`;
+    return;
+  }
+  const isReg = mode === "register";
   body.innerHTML = `<h2 id="authTitle">${isReg ? "Create your account" : "Login to YARNICORN"}</h2>
     <p class="hint">Login is required for Wishlist, Orders &amp; Custom Orders.</p>
     <div class="auth-tabs">
@@ -962,8 +1005,19 @@ function renderAuthDialog() {
       ${isReg ? `<div class="field"><label for="a_name">Full name</label><input id="a_name" name="name" required maxlength="80"></div>
       <div class="field"><label for="a_phone">Phone (10 digits)</label><input id="a_phone" name="phone" inputmode="numeric" required maxlength="14"></div>
       <div class="field"><label for="a_email">Email</label><input id="a_email" name="email" type="email" required maxlength="120"></div>`
-      : `<div class="field"><label for="a_id">Phone or Email</label><input id="a_id" name="identifier" required maxlength="120"></div>`}
-      <div class="field"><label for="a_pass">Password (min 6 chars)</label><input id="a_pass" name="password" type="password" required minlength="6" maxlength="100"></div>
+      : `<div class="field"><label for="a_id">Phone or Email</label><input id="a_id" name="identifier" autocomplete="username" required maxlength="120"></div>`}
+      <div class="field">
+        <div class="auth-row-between">
+          <label for="a_pass" style="margin:0">Password</label>
+          ${!isReg ? `<button type="button" class="auth-link-btn" data-auth-mode="reset">Forgot password?</button>` : ""}
+        </div>
+        <div class="pw-wrap"><input id="a_pass" name="password" type="password" autocomplete="${isReg ? "new-password" : "current-password"}" required minlength="6" maxlength="100">${pwToggleBtnHtml()}</div>
+        ${isReg ? `<ul class="pw-rules" aria-live="polite">
+          <li id="pwRuleLen"><span>○</span> At least 6 characters</li>
+          <li id="pwRuleLetter"><span>○</span> At least 1 letter (A–Z)</li>
+          <li id="pwRuleNum"><span>○</span> At least 1 number (0–9)</li>
+        </ul>` : ""}
+      </div>
       <div class="msg" id="authErr" ${S.authErr ? "" : "hidden"}>${esc(S.authErr)}</div>
       <button type="submit" class="btn primary" style="width:100%" id="authSubmitBtn">${isReg ? "Create account & continue" : "Login & continue"}</button>
     </form>`;
@@ -971,12 +1025,43 @@ function renderAuthDialog() {
 $("#accountBtn")?.addEventListener("click", openAuthDialog);
 $("#authClose")?.addEventListener("click", () => $("#authDialog").close());
 $("#authDialog")?.addEventListener("click", (e) => { if (e.target === $("#authDialog")) $("#authDialog").close(); });
+$("#authBody")?.addEventListener("input", (e) => {
+  if (e.target.id === "a_pass" && (S.authMode === "register" || S.authMode === "reset")) {
+    updatePasswordChecklist(e.target.value);
+  }
+});
 $("#authBody")?.addEventListener("click", async (e) => {
+  const pwBtn = e.target.closest(".pw-toggle");
+  if (pwBtn) {
+    const input = pwBtn.closest(".pw-wrap")?.querySelector("input");
+    if (!input) return;
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    pwBtn.setAttribute("aria-pressed", String(show));
+    pwBtn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    pwBtn.title = show ? "Hide password" : "Show password";
+    const openIcon = pwBtn.querySelector('[data-eye="open"]');
+    const closedIcon = pwBtn.querySelector('[data-eye="closed"]');
+    if (openIcon) openIcon.hidden = show;
+    if (closedIcon) closedIcon.hidden = !show;
+    input.focus();
+    return;
+  }
   const modeBtn = e.target.closest("[data-auth-mode]");
   if (modeBtn) { S.authMode = modeBtn.dataset.authMode; S.authErr = ""; renderAuthDialog(); return; }
   if (e.target.id === "customerLogoutBtn") {
     S.authToken = ""; S.user = null; S.myOrders = []; ls.set("yc_auth", null);
     renderAccountBtn(); $("#authDialog").close(); toast("Logged out"); return;
+  }
+  if (e.target.id === "customerDeleteBtn") {
+    if (!confirm("Delete your YARNICORN account permanently? This cannot be undone.")) return;
+    e.target.disabled = true;
+    try {
+      await api("/auth/me", { method: "DELETE" });
+      S.authToken = ""; S.user = null; S.myOrders = []; ls.set("yc_auth", null);
+      renderAccountBtn(); $("#authDialog").close(); toast("Account deleted");
+    } catch (err) { toast(err.message); e.target.disabled = false; }
+    return;
   }
   if (e.target.id === "openMyOrdersBtn") {
     $("#authDialog").close();
@@ -989,18 +1074,27 @@ $("#authBody")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const fd = new FormData(e.target);
   const payload = Object.fromEntries(fd.entries());
+  if ((S.authMode === "register" || S.authMode === "reset") && !updatePasswordChecklist(payload.password)) {
+    S.authErr = "Password must be at least 6 characters and include at least 1 letter and 1 number.";
+    const errEl = $("#authErr");
+    if (errEl) { errEl.textContent = S.authErr; errEl.hidden = false; }
+    return;
+  }
   const btn = $("#authSubmitBtn");
-  if (btn) btn.disabled = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = S.authMode === "register" ? "Creating account…" : S.authMode === "reset" ? "Updating password…" : "Logging in…";
+  }
   S.authErr = "";
   try {
-    const res = await api(S.authMode === "register" ? "/auth/register" : "/auth/login", {
-      method: "POST", body: JSON.stringify(payload),
-    });
+    const endpoint = S.authMode === "register" ? "/auth/register" : S.authMode === "reset" ? "/auth/reset-password" : "/auth/login";
+    const res = await api(endpoint, { method: "POST", body: JSON.stringify(payload) });
     S.authToken = res.token; S.user = res.user;
     ls.set("yc_auth", { token: res.token, user: res.user });
     renderAccountBtn();
     $("#authDialog").close();
-    toast(`Welcome, ${res.user.name.split(" ")[0]}! 🧶`);
+    toast(S.authMode === "reset" ? `Password updated! Welcome back, ${res.user.name.split(" ")[0]}! 🧶` : `Welcome, ${res.user.name.split(" ")[0]}! 🧶`);
+    S.authMode = "login";
     const next = S.pendingAction; S.pendingAction = null;
     if (typeof next === "function") next();
   } catch (err) {

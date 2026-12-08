@@ -396,8 +396,14 @@ select, input, textarea {
 .qty button { border: 0; background: var(--bg2); color: var(--ink); width: 32px; height: 32px; font-size: 1.1rem; cursor: pointer; }
 .qty button:disabled { opacity: .4; cursor: not-allowed; }
 .qty span { min-width: 30px; text-align: center; font-weight: 700; }
-.card-actions { display: flex; gap: .5rem; }
-.card-actions .btn { flex: 1; padding: .55rem .4rem; }
+.card-actions { display: flex; gap: .5rem; flex-wrap: nowrap; align-items: stretch; }
+.card-actions .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: .52rem .55rem;
+  font-size: .86rem;
+  white-space: nowrap;
+}
 
 /* Love, About, Contact, FAQ, Track */
 .love-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 1.2rem; }
@@ -523,6 +529,26 @@ select, input, textarea {
 .auth-dialog { width: min(440px, calc(100% - 1.5rem)); padding: 1.4rem; }
 .auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin: .8rem 0 1rem; }
 .account-btn { white-space: nowrap; }
+.pw-wrap { position: relative; }
+.pw-wrap input { padding-right: 2.6rem; }
+.pw-toggle {
+  position: absolute; right: .55rem; top: 50%; transform: translateY(-50%);
+  background: transparent; border: 0; padding: .25rem; color: var(--muted);
+  cursor: pointer; display: grid; place-items: center; border-radius: 8px;
+}
+.pw-toggle:hover { color: var(--ink); }
+.auth-row-between { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: .25rem; }
+.auth-link-btn {
+  background: none; border: 0; color: var(--accent); cursor: pointer;
+  font: 700 .84rem "Nunito", sans-serif; padding: 0; text-decoration: underline;
+}
+.pw-rules {
+  list-style: none; padding: .55rem .75rem; margin: .45rem 0 0;
+  background: var(--bg2); border: 1px dashed var(--stitch); border-radius: 12px;
+  font-size: .8rem; display: grid; gap: .2rem;
+}
+.pw-rules li { color: var(--muted); display: flex; align-items: center; gap: .4rem; }
+.pw-rules li.ok { color: var(--ok); font-weight: 700; }
 .delivery-code-box {
   background: var(--baby-pink); border: 2px dashed var(--accent); border-radius: 16px;
   padding: .9rem 1rem; margin: .8rem 0; text-align: center;

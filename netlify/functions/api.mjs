@@ -491,6 +491,15 @@ async function trySendOrderConfirmation(order, sendEmail, emailConfigured) {
 }
 
 /* ---------- customer auth handlers ---------- */
+function validatePasswordRules(password) {
+  const p = String(password || "");
+  if (p.length < 6 || p.length > 100) bad(400, "Password must be 6–100 characters long");
+  if (!/[A-Za-z]/.test(p) || !/\d/.test(p)) {
+    bad(400, "Password must include at least 1 letter and 1 number");
+  }
+  return p;
+}
+
 async function customerRegister(req, s) {
   await rateLimit(s, req, "cust_reg", 15, 15 * 60 * 1000);
   if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
@@ -499,15 +508,16 @@ async function customerRegister(req, s) {
   let phone = String(b.phone || "").replace(/\D/g, "");
   if (phone.length === 12 && phone.startsWith("91")) phone = phone.slice(2);
   const email = clean(b.email, 120).toLowerCase();
-  const password = String(b.password || "");
+  const password = validatePasswordRules(b.password);
   if (name.length < 2) bad(400, "Please enter your name");
   if (!/^[6-9]\d{9}$/.test(phone)) bad(400, "Enter a valid 10-digit phone number");
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) bad(400, "Enter a valid email address");
-  if (password.length < 6 || password.length > 100) bad(400, "Password must be at least 6 characters");
 
-  const existingByPhone = await s.get(`customer:${phone}`, { type: "json" });
+  const [existingByPhone, existingByEmail] = await Promise.all([
+    s.get(`customer:${phone}`, { type: "json" }),
+    s.get(`customer_email:${shaHex(email)}`, { type: "json" }),
+  ]);
   if (existingByPhone) bad(409, "An account with this phone number already exists. Please log in.");
-  const existingByEmail = await s.get(`customer_email:${shaHex(email)}`, { type: "json" });
   if (existingByEmail) bad(409, "An account with this email already exists. Please log in.");
 
   const user = {
@@ -517,10 +527,44 @@ async function customerRegister(req, s) {
     passwordHash: hashPassword(password),
     createdAt: new Date().toISOString(),
   };
-  await s.setJSON(`customer:${phone}`, user);
-  await s.setJSON(`customer_email:${shaHex(email)}`, { phone });
+  await Promise.all([
+    s.setJSON(`customer:${phone}`, user),
+    s.setJSON(`customer_email:${shaHex(email)}`, { phone }),
+  ]);
   const pubUser = { name: user.name, phone: user.phone, email: user.email };
   return J({ token: makeCustomerToken(pubUser), user: pubUser }, 201);
+}
+
+async function customerResetPassword(req, s) {
+  await rateLimit(s, req, "cust_reset", 10, 15 * 60 * 1000);
+  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  const b = await readBody(req, 4000);
+  let phone = String(b.phone || "").replace(/\D/g, "");
+  if (phone.length === 12 && phone.startsWith("91")) phone = phone.slice(2);
+  const email = clean(b.email, 120).toLowerCase();
+  const password = validatePasswordRules(b.password);
+  if (!/^[6-9]\d{9}$/.test(phone)) bad(400, "Enter your registered 10-digit phone number");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) bad(400, "Enter your registered email address");
+
+  const user = await s.get(`customer:${phone}`, { type: "json" });
+  if (!user || String(user.email || "").toLowerCase() !== email) {
+    await sleep(400);
+    bad(400, "Phone number and email do not match any registered account");
+  }
+  user.passwordHash = hashPassword(password);
+  user.updatedAt = new Date().toISOString();
+  await s.setJSON(`customer:${phone}`, user);
+  const pubUser = { name: user.name, phone: user.phone, email: user.email };
+  return J({ ok: true, token: makeCustomerToken(pubUser), user: pubUser });
+}
+
+async function customerDeleteAccount(req, s) {
+  const user = requireCustomer(req);
+  await Promise.all([
+    s.delete(`customer:${user.phone}`),
+    s.delete(`customer_email:${shaHex(String(user.email || "").toLowerCase())}`),
+  ]);
+  return J({ deleted: true });
 }
 
 async function customerLogin(req, s) {
@@ -1009,6 +1053,20 @@ async function adminOrderUpdate(req, s) {
   return J({ order: updated });
 }
 
+async function adminOrderDelete(url, s) {
+  const orderNo = clean(url.searchParams.get("orderNo"), 40).toUpperCase();
+  if (!orderNo) bad(400, "Missing order number");
+  await withLock(`order:${orderNo}`, async () => {
+    const order = await getOrder(s, orderNo);
+    if (!order) bad(404, "Order not found");
+    if (order.orderStatus !== "Cancelled" && order.paymentStatus !== "Failed") {
+      await restoreStock(s, order);
+    }
+    await s.delete(`order:${orderNo}`);
+  });
+  return J({ deleted: true });
+}
+
 async function adminProductSave(req, s) {
   const b = await readBody(req, 1400000);
   const categories = (await getSettings(s)).categories;
@@ -1174,6 +1232,14 @@ async function adminUpiQrUpload(req, s) {
   return J({ upiQrUrl, settings: next });
 }
 
+async function adminUpiQrDelete(s) {
+  await s.delete("img:settings_qr:0");
+  const cur = await getSettings(s);
+  const next = { ...cur, upiQrUrl: DEF_SETTINGS.upiQrUrl };
+  await s.setJSON("settings", next);
+  return J({ upiQrUrl: next.upiQrUrl, settings: next });
+}
+
 async function adminSettingsSave(req, s) {
   const b = await readBody(req);
   const cur = await getSettings(s);
@@ -1239,7 +1305,9 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
       if (path === "/image" && m === "GET") return await image(url, await getRequestStore());
       if (path === "/auth/register" && m === "POST") return await customerRegister(req, await getRequestStore());
       if (path === "/auth/login" && m === "POST") return await customerLogin(req, await getRequestStore());
+      if (path === "/auth/reset-password" && m === "POST") return await customerResetPassword(req, await getRequestStore());
       if (path === "/auth/me" && m === "GET") return J({ user: requireCustomer(req) });
+      if (path === "/auth/me" && m === "DELETE") return await customerDeleteAccount(req, await getRequestStore());
       if (path === "/my-orders" && m === "GET") return await customerOrders(req, await getRequestStore());
       if (path === "/order" && m === "POST") return await placeOrder(req, await getRequestStore(), emailOpts);
       if (path === "/order/utr" && m === "POST") return await submitOrderUtr(req, await getRequestStore());
@@ -1275,6 +1343,7 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
         if (path === "/admin/orders" && m === "GET") return await adminOrders(s);
         if (path === "/admin/stats" && m === "GET") return await adminStats(s);
         if (path === "/admin/order" && m === "POST") return await adminOrderUpdate(req, s);
+        if (path === "/admin/order" && m === "DELETE") return await adminOrderDelete(url, s);
         if (path === "/admin/product-image" && m === "POST") return await adminProductImageUpload(req, s);
         if (path === "/admin/product-image" && m === "DELETE") return await adminProductImageDelete(url, s);
         if (path === "/admin/product" && m === "POST") return await adminProductSave(req, s);
@@ -1284,6 +1353,7 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
         }
         if (path === "/admin/settings" && m === "POST") return await adminSettingsSave(req, s);
         if (path === "/admin/upi-qr" && m === "POST") return await adminUpiQrUpload(req, s);
+        if (path === "/admin/upi-qr" && m === "DELETE") return await adminUpiQrDelete(s);
       }
       return J({ error: "Not found" }, 404);
     } catch (e) {

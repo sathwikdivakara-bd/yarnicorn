@@ -117,7 +117,7 @@ function renderOrders(orders) {
       <td data-label="Total" class="nowrap"><strong>${inr(o.total)}</strong><br><small>${esc(methodLabel(o.paymentMethod))}</small>${o.utr ? `<br><small class="ok">UTR: ${esc(o.utr)}</small>` : ""}<br><small>${o.delivery ? inr(o.delivery) + " delivery" : "Free delivery"}</small></td>
       <td data-label="Payment"><select data-k="paymentStatus" aria-label="Payment status for ${esc(o.orderNo)}">${opts(PAY, o.paymentStatus)}</select>${canCollect ? `<br><button type="button" class="btn small primary" style="margin-top:.3rem" data-collect="${esc(o.orderNo)}">${o.paymentMethod === "upi_scanner" ? "Mark Paid" : "Mark Collected"}</button>` : ""}</td>
       <td data-label="Status"><select data-k="orderStatus" aria-label="Order status for ${esc(o.orderNo)}">${opts(STAT, o.orderStatus)}</select><div class="row" style="margin-top:.35rem;gap:.25rem"><input data-track-input placeholder="India Post ID" maxlength="60" value="${esc(o.trackingId || "")}" style="min-width:110px;padding:.25rem .4rem;font-size:.78rem"><button type="button" class="btn small ghost" data-track-save="${esc(o.orderNo)}">Save</button></div></td>
-      <td data-label="Actions" class="nowrap"><button type="button" class="btn small ghost" data-print="${esc(o.orderNo)}">Print Bill</button> <a class="btn small wa" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a></td>
+      <td data-label="Actions" class="nowrap"><button type="button" class="btn small ghost" data-print="${esc(o.orderNo)}">Print Bill</button> <a class="btn small wa" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a> <button type="button" class="btn small ghost" style="color:var(--danger)" data-del-order="${esc(o.orderNo)}">Delete</button></td>
     </tr>`;
   }).join("")}</tbody></table>`;
 }
@@ -172,6 +172,18 @@ $("#ordersWrap").addEventListener("click", async (e) => {
       toast("Payment marked as Paid");
       loadOrders(true); loadStats();
     } catch (err) { toast(err.message); collectBtn.disabled = false; }
+    return;
+  }
+  const delOrderBtn = e.target.closest("[data-del-order]");
+  if (delOrderBtn) {
+    const no = delOrderBtn.dataset.delOrder;
+    if (!confirm(`Delete order ${no}? This cannot be undone.`)) return;
+    delOrderBtn.disabled = true;
+    try {
+      await api("/admin/order?orderNo=" + encodeURIComponent(no), { method: "DELETE" });
+      toast("Order deleted");
+      loadOrders(true); loadStats(); loadProducts();
+    } catch (err) { toast(err.message); delOrderBtn.disabled = false; }
     return;
   }
   const b = e.target.closest("[data-print]"); if (!b) return;
@@ -488,6 +500,14 @@ $("#qr_file")?.addEventListener("change", async (e) => {
     toast("UPI QR scanner updated");
   } catch (err) { toast(err.message); }
   e.target.value = "";
+});
+$("#qr_delete")?.addEventListener("click", async () => {
+  if (!confirm("Reset to the default YARNICORN UPI QR scanner?")) return;
+  try {
+    const res = await api("/admin/upi-qr", { method: "DELETE" });
+    if ($("#qr_preview")) $("#qr_preview").src = res.upiQrUrl;
+    toast("UPI QR reset to default");
+  } catch (err) { toast(err.message); }
 });
 $("#sForm").addEventListener("submit", async (e) => {
   e.preventDefault();
