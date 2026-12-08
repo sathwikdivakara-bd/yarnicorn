@@ -234,3 +234,74 @@ test("admin product CRUD (create, read, update, delete) and settings work end-to
     else process.env.TOKEN_SECRET = previousSecret;
   }
 });
+
+test("SupabaseStore implements get, setJSON, compareAndSetJSON, list, and delete over PostgREST", async () => {
+  const { SupabaseStore } = await import("../lib/supabase-store.mjs");
+  const rows = new Map();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(String(input));
+    const method = (init.method || "GET").toUpperCase();
+    const keyEq = url.searchParams.get("key")?.replace(/^eq\./, "");
+    const etagEq = url.searchParams.get("etag")?.replace(/^eq\./, "");
+    const likeParam = url.searchParams.get("key")?.replace(/^like\./, "");
+
+    if (method === "GET" && keyEq !== undefined && !url.searchParams.get("key")?.startsWith("like.")) {
+      const row = rows.get(keyEq);
+      return Response.json(row ? [{ key: keyEq, value: row.value, etag: row.etag }] : []);
+    }
+    if (method === "GET") {
+      const prefix = likeParam ? likeParam.replace(/\*$/, "").replace(/\\([%_\\])/g, "$1") : "";
+      const matched = [...rows.keys()].filter((k) => k.startsWith(prefix)).sort().map((key) => ({ key }));
+      return Response.json(matched);
+    }
+    if (method === "POST") {
+      const body = JSON.parse(init.body);
+      const isUpsert = url.searchParams.get("on_conflict") === "key";
+      if (!isUpsert && rows.has(body.key)) {
+        return new Response("Conflict", { status: 409 });
+      }
+      rows.set(body.key, { value: body.value, etag: body.etag });
+      return new Response("", { status: 201 });
+    }
+    if (method === "PATCH") {
+      const body = JSON.parse(init.body);
+      const existing = rows.get(keyEq);
+      if (!existing || existing.etag !== etagEq) return Response.json([]);
+      rows.set(keyEq, { value: body.value, etag: body.etag });
+      return Response.json([{ key: keyEq }]);
+    }
+    if (method === "DELETE") {
+      rows.delete(keyEq);
+      return new Response(null, { status: 204 });
+    }
+    return new Response("Unexpected", { status: 500 });
+  };
+
+  try {
+    const store = new SupabaseStore({ url: "https://example.supabase.co", serviceRoleKey: "test-key" });
+    assert.equal(await store.get("missing", { type: "json" }), null);
+    assert.deepEqual(await store.getWithMetadata("products"), { data: null, etag: null });
+
+    assert.equal(await store.compareAndSetJSON("products", null, { products: [1] }), true);
+    assert.equal(await store.compareAndSetJSON("products", null, { products: [2] }), false);
+
+    const meta = await store.getWithMetadata("products");
+    assert.deepEqual(meta.data, { products: [1] });
+    assert.ok(meta.etag);
+
+    assert.equal(await store.compareAndSetJSON("products", "wrong-etag", { products: [3] }), false);
+    assert.equal(await store.compareAndSetJSON("products", meta.etag, { products: [3] }), true);
+    assert.deepEqual(await store.get("products", { type: "json" }), { products: [3] });
+
+    await store.setJSON("order:YC-1", { orderNo: "YC-1" });
+    await store.setJSON("order:YC-2", { orderNo: "YC-2" });
+    const listed = await store.list({ prefix: "order:" });
+    assert.deepEqual(listed.blobs, [{ key: "order:YC-1" }, { key: "order:YC-2" }]);
+
+    await store.delete("order:YC-1");
+    assert.equal(await store.get("order:YC-1", { type: "json" }), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

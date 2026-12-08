@@ -28,7 +28,7 @@ async function api(path, opts = {}) {
 function showApp() {
   $("#login").hidden = true; $("#app").hidden = false;
   loadOrders(true); loadProducts(); loadSettings(); loadStats();
-  clearInterval(timer); timer = setInterval(() => { loadOrders(false); loadStats(); }, 15000);
+  clearInterval(timer); timer = setInterval(() => { loadOrders(false); loadStats(); }, 60000);
 }
 function setPasswordVisibility(show) {
   $("#pw").type = show ? "text" : "password";

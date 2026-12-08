@@ -877,5 +877,5 @@ $("#trackForm").addEventListener("submit", async (e) => {
 /* ---------- start ---------- */
 renderCount();
 load();
-setInterval(load, 30000);
+setInterval(load, 300000);
 })();
