@@ -1253,6 +1253,9 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
       return J({ error: "Not found" }, 404);
     } catch (e) {
       if (e instanceof HttpError) return J({ error: e.message }, e.status);
+      if (Number.isInteger(e?.status) && e.status >= 400 && e.status < 600) {
+        return J({ error: e.message }, e.status);
+      }
       console.error(e);
       return J({ error: "Something went wrong. Please try again." }, 500);
     }
