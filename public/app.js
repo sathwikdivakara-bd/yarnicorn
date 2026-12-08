@@ -750,63 +750,117 @@ function wrapPdfLines(text, maxChars = 76) {
 function buildOrderBillPdfBlob(o) {
   const destination = [o.customer?.address, o.customer?.locality, o.customer?.district, o.customer?.state].filter(Boolean).join(", ");
   const methodLabel = o.paymentMethod === "cod" ? "Cash on Delivery" : o.paymentMethod === "upi_on_delivery" ? "UPI on Delivery" : o.paymentMethod === "upi_scanner" ? "UPI QR Scanner" : "Razorpay";
-  const subtotal = o.subtotal ?? Math.max(0, (o.total || 0) - (o.delivery || 0));
+  const subtotal = o.subtotal ?? Math.max(0, (o.total || 0) - (o.delivery || 0) - (o.giftWrapCharge || 0));
   const ops = [];
-  let y = 795;
-  const draw = (text, { x = 44, size = 10, bold = false, gap = 15 } = {}) => {
-    if (y < 52) return;
-    ops.push(`BT /${bold ? "F2" : "F1"} ${size} Tf 1 0 0 1 ${x} ${y} Tm (${pdfSafeText(text)}) Tj ET`);
-    y -= gap;
+  const L = 40, R = 555, W = R - L;
+  const text = (str, x, yPos, { size = 10, bold = false, rgb = "0.314 0.200 0.243" } = {}) => {
+    ops.push(`${rgb} rg BT /${bold ? "F2" : "F1"} ${size} Tf 1 0 0 1 ${x} ${yPos} Tm (${pdfSafeText(str)}) Tj ET`);
   };
-  const hr = () => {
-    if (y < 56) return;
-    ops.push(`0.8 w 0.85 0.65 0.72 RG 44 ${y + 6} m 551 ${y + 6} l S 0 0 0 RG`);
-    y -= 10;
+  const fillRect = (x, yPos, w, h, rgb) => {
+    ops.push(`${rgb} rg ${x} ${yPos} ${w} ${h} re f`);
+  };
+  const strokeRect = (x, yPos, w, h, rgb, lw = 1, dash = "") => {
+    ops.push(`${lw} w ${dash ? `[${dash}] 0 d ` : "[] 0 d "}${rgb} RG ${x} ${yPos} ${w} ${h} re S [] 0 d`);
   };
 
-  draw("YARNICORN - ORDER BILL", { size: 18, bold: true, gap: 22 });
-  draw("Handmade Crochet Gifts - India", { size: 10, gap: 16 });
-  hr();
-  draw(`Order No: ${o.orderNo}`, { size: 11, bold: true, gap: 15 });
-  draw(`Date: ${new Date(o.createdAt || Date.now()).toLocaleString("en-IN")}`, { gap: 14 });
-  draw(`Payment: ${methodLabel} (${o.paymentStatus})`, { gap: 14 });
-  draw(`Order Status: ${o.orderStatus || "Order Placed"}`, { gap: 14 });
-  if (o.utr) draw(`UPI UTR / Ref: ${o.utr}`, { gap: 14 });
-  if (o.trackingId) draw(`India Post Tracking: ${o.trackingId}`, { gap: 14 });
+  // Soft ivory page card & outer border
+  fillRect(24, 24, 547, 794, "1 0.973 0.961");
+  strokeRect(24, 24, 547, 794, "0.918 0.718 0.773", 1.2, "5 3");
+
+  // Deep Rose Header Banner
+  fillRect(L, 738, W, 62, "0.651 0.302 0.412");
+  text("YARNICORN", L + 16, 774, { size: 22, bold: true, rgb: "1 0.973 0.961" });
+  text("Handmade Crochet Gifts - Made with Love in India", L + 16, 754, { size: 9.5, rgb: "0.969 0.863 0.890" });
+  text("ORDER BILL", R - 95, 774, { size: 13, bold: true, rgb: "1 0.973 0.961" });
+  text(o.orderNo || "", R - 115, 756, { size: 9.5, bold: true, rgb: "0.969 0.863 0.890" });
+
+  // Order Metadata Card
+  fillRect(L, 656, W, 70, "0.969 0.863 0.890");
+  strokeRect(L, 656, W, 70, "0.918 0.718 0.773", 0.9);
+  text(`Order No: ${o.orderNo}`, L + 12, 709, { size: 10.5, bold: true });
+  text(`Date: ${new Date(o.createdAt || Date.now()).toLocaleString("en-IN")}`, L + 12, 692, { size: 9.5, rgb: "0.478 0.337 0.388" });
+  text(`Order Status: ${o.orderStatus || "Order Placed"}`, L + 12, 675, { size: 9.5 });
+  text(`Payment: ${methodLabel}`, L + 275, 709, { size: 10, bold: true });
+  text(`Payment Status: ${o.paymentStatus}`, L + 275, 692, { size: 9.5, bold: true, rgb: o.paymentStatus === "Paid" ? "0.180 0.400 0.251" : "0.651 0.302 0.412" });
+  if (o.utr) text(`UPI UTR: ${o.utr}`, L + 275, 675, { size: 9, rgb: "0.478 0.337 0.388" });
+  else if (o.trackingId) text(`Tracking ID: ${o.trackingId}`, L + 275, 675, { size: 9, rgb: "0.478 0.337 0.388" });
+
+  let y = 644;
+  // 6-Digit Delivery Verification Code Banner
   if (o.deliveryCode) {
-    y -= 4;
-    draw(`6-DIGIT DELIVERY VERIFICATION CODE: ${o.deliveryCode}`, { size: 12, bold: true, gap: 18 });
+    fillRect(L, y - 46, W, 46, "0.992 0.937 0.953");
+    strokeRect(L, y - 46, W, 46, "0.651 0.302 0.412", 1.3, "4 3");
+    text("6-DIGIT DELIVERY VERIFICATION CODE", L + 150, y - 16, { size: 9, bold: true, rgb: "0.478 0.337 0.388" });
+    text(String(o.deliveryCode).split("").join("  "), L + 195, y - 36, { size: 16, bold: true, rgb: "0.651 0.302 0.412" });
+    y -= 58;
   }
-  hr();
-  draw("DELIVER TO:", { size: 11, bold: true, gap: 15 });
-  draw(`${o.customer?.name || ""} - ${o.customer?.phone || ""}${o.customer?.email ? ` - ${o.customer.email}` : ""}`, { gap: 14 });
-  for (const ln of wrapPdfLines(`${destination} - ${o.customer?.pin || ""}`, 78)) draw(ln, { gap: 13 });
-  if (o.customer?.notes) {
-    for (const ln of wrapPdfLines(`Customer Note: ${o.customer.notes}`, 78)) draw(ln, { gap: 13 });
-  }
-  hr();
-  draw("ITEMS:", { size: 11, bold: true, gap: 15 });
+
+  // Deliver To Card
+  const addrLines = wrapPdfLines(`${destination} - ${o.customer?.pin || ""}`, 74);
+  const noteLines = o.customer?.notes ? wrapPdfLines(`Note: ${o.customer.notes}`, 74) : [];
+  const boxH = 42 + addrLines.length * 13 + noteLines.length * 12;
+  fillRect(L, y - boxH, W, boxH, "1 1 1");
+  strokeRect(L, y - boxH, W, boxH, "0.918 0.718 0.773", 0.9);
+  text("DELIVER TO", L + 12, y - 15, { size: 9, bold: true, rgb: "0.651 0.302 0.412" });
+  text(`${o.customer?.name || ""}  |  ${o.customer?.phone || ""}${o.customer?.email ? `  |  ${o.customer.email}` : ""}`, L + 12, y - 30, { size: 10, bold: true });
+  let ay = y - 44;
+  for (const ln of addrLines) { text(ln, L + 12, ay, { size: 9.5, rgb: "0.478 0.337 0.388" }); ay -= 13; }
+  for (const ln of noteLines) { text(ln, L + 12, ay, { size: 9, rgb: "0.478 0.337 0.388" }); ay -= 12; }
+  y -= boxH + 14;
+
+  // Items Table Header
+  fillRect(L, y - 22, W, 22, "0.651 0.302 0.412");
+  text("ITEM & DETAILS", L + 10, y - 15, { size: 9, bold: true, rgb: "1 0.973 0.961" });
+  text("QTY", R - 135, y - 15, { size: 9, bold: true, rgb: "1 0.973 0.961" });
+  text("AMOUNT", R - 65, y - 15, { size: 9, bold: true, rgb: "1 0.973 0.961" });
+  y -= 22;
+
   (o.items || []).forEach((item, idx) => {
+    if (y < 140) return;
     const opts = optionsText(item.options || { Colour: item.color });
-    const lineTotal = (item.price || 0) * (item.qty || 1);
-    const label = `${idx + 1}. ${item.name}${opts ? ` (${opts})` : ""} x ${item.qty}  -  Rs. ${lineTotal}`;
-    for (const ln of wrapPdfLines(label, 78)) draw(ln, { gap: 14 });
-    if (item.note) {
-      for (const ln of wrapPdfLines(`   Note: ${item.note}`, 74)) draw(ln, { size: 9, gap: 12 });
-    }
+    const desc = `${idx + 1}. ${item.name}${opts ? ` (${opts})` : ""}`;
+    const itemLines = wrapPdfLines(desc, 52);
+    const pNoteLines = item.note ? wrapPdfLines(`Note: ${item.note}`, 50) : [];
+    const rowH = Math.max(24, itemLines.length * 13 + pNoteLines.length * 11 + 10);
+    fillRect(L, y - rowH, W, rowH, idx % 2 === 0 ? "1 1 1" : "0.992 0.953 0.965");
+    strokeRect(L, y - rowH, W, rowH, "0.918 0.718 0.773", 0.5);
+    let iy = y - 14;
+    itemLines.forEach((ln, li) => { text(ln, L + 10, iy, { size: 9.5, bold: li === 0 }); iy -= 13; });
+    pNoteLines.forEach((ln) => { text(ln, L + 18, iy, { size: 8.5, rgb: "0.478 0.337 0.388" }); iy -= 11; });
+    text(String(item.qty || 1), R - 130, y - 15, { size: 9.5 });
+    text(`Rs. ${(item.price || 0) * (item.qty || 1)}`, R - 68, y - 15, { size: 9.5, bold: true });
+    y -= rowH;
   });
-  hr();
-  draw(`Subtotal: Rs. ${subtotal}`, { gap: 14 });
-  if (o.giftWrapCharge) {
-    draw(`Gift Wrapping & Note: Rs. ${o.giftWrapCharge}`, { gap: 14 });
-    if (o.giftNote) {
-      for (const ln of wrapPdfLines(`Gift Note: ${o.giftNote}`, 76)) draw(ln, { size: 9, gap: 12 });
+
+  y -= 14;
+  // Totals Summary Card
+  const sumRows = 2 + (o.giftWrapCharge ? 1 : 0);
+  const sumH = sumRows * 16 + 34;
+  if (y - sumH > 55) {
+    const sx = R - 235, sw = 235;
+    fillRect(sx, y - sumH, sw, sumH, "1 1 1");
+    strokeRect(sx, y - sumH, sw, sumH, "0.918 0.718 0.773", 0.9);
+    let sy = y - 16;
+    text("Subtotal:", sx + 12, sy, { size: 9.5, rgb: "0.478 0.337 0.388" });
+    text(`Rs. ${subtotal}`, R - 72, sy, { size: 9.5 });
+    sy -= 16;
+    if (o.giftWrapCharge) {
+      text("Gift Wrapping:", sx + 12, sy, { size: 9.5, rgb: "0.478 0.337 0.388" });
+      text(`Rs. ${o.giftWrapCharge}`, R - 72, sy, { size: 9.5 });
+      sy -= 16;
+    }
+    text("Delivery:", sx + 12, sy, { size: 9.5, rgb: "0.478 0.337 0.388" });
+    text(o.delivery ? `Rs. ${o.delivery}` : "Free", R - 72, sy, { size: 9.5 });
+    fillRect(sx, y - sumH, sw, 26, "0.651 0.302 0.412");
+    text("GRAND TOTAL", sx + 12, y - sumH + 9, { size: 10.5, bold: true, rgb: "1 0.973 0.961" });
+    text(`Rs. ${o.total}`, R - 75, y - sumH + 9, { size: 11, bold: true, rgb: "1 0.973 0.961" });
+    if (o.giftWrapCharge && o.giftNote) {
+      text(`Gift Note: ${o.giftNote.slice(0, 42)}`, L, y - 16, { size: 9, rgb: "0.478 0.337 0.388" });
     }
   }
-  draw(`Delivery: ${o.delivery ? `Rs. ${o.delivery}` : "Free"}`, { gap: 15 });
-  draw(`GRAND TOTAL: Rs. ${o.total}`, { size: 13, bold: true, gap: 20 });
-  hr();
-  draw("Thank you for supporting handmade crochet in India - YARNICORN", { size: 9, gap: 12 });
+
+  // Footer
+  text("Thank you for supporting handmade crochet in India - YARNICORN", L + 95, 42, { size: 9, bold: true, rgb: "0.651 0.302 0.412" });
 
   const stream = ops.join("\n");
   const objs = [
@@ -859,12 +913,12 @@ async function shareOrderBillPdf(o) {
   return false;
 }
 function printOrderBillHtml(o) {
-  const w = window.open("", "_blank", "width=760,height=900");
+  const w = window.open("", "_blank", "width=780,height=920");
   if (!w) { downloadOrderBillPdf(o); return; }
   const destination = [o.customer?.address, o.customer?.locality, o.customer?.district, o.customer?.state].filter(Boolean).join(", ");
   const methodLabel = o.paymentMethod === "cod" ? "Cash on Delivery" : o.paymentMethod === "upi_on_delivery" ? "UPI on Delivery" : o.paymentMethod === "upi_scanner" ? "UPI QR Scanner" : "Razorpay";
-  const subtotal = o.subtotal ?? Math.max(0, (o.total || 0) - (o.delivery || 0));
-  w.document.write(`<!doctype html><html><head><title>YARNICORN Bill ${esc(o.orderNo)}</title><style>body{font-family:Arial,sans-serif;padding:28px;color:#333;max-width:720px;margin:0 auto}h1{margin:0 0 4px;color:#a64d69}.meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;border-bottom:2px dashed #eab7c5;padding-bottom:12px;margin-bottom:14px}.box{border:1px dashed #ccc;border-radius:10px;padding:12px;margin-bottom:14px}.code-box{background:#fff4f7;border:2px dashed #a64d69;border-radius:10px;padding:12px;text-align:center;margin-bottom:14px}.code-val{font-size:24px;font-weight:800;letter-spacing:5px;color:#a64d69}table{width:100%;border-collapse:collapse;margin-bottom:14px}th,td{border:1px solid #ddd;padding:8px;text-align:left}th{background:#faf5f7}.totals{text-align:right;font-size:15px;line-height:1.7}@media print{button{display:none}}</style></head><body><h1>✿ YARNICORN — Order Bill</h1><div class="meta"><div><strong>Order No:</strong> ${esc(o.orderNo)}<br><strong>Date:</strong> ${esc(new Date(o.createdAt || Date.now()).toLocaleString("en-IN"))}</div><div><strong>Payment:</strong> ${esc(methodLabel)} (${esc(o.paymentStatus)})<br><strong>Status:</strong> ${esc(o.orderStatus || "Order Placed")}${o.utr ? `<br><strong>UTR:</strong> ${esc(o.utr)}` : ""}${o.trackingId ? `<br><strong>India Post Tracking:</strong> ${esc(o.trackingId)}` : ""}</div></div>${o.deliveryCode ? `<div class="code-box"><div><strong>6-DIGIT DELIVERY VERIFICATION CODE</strong></div><div class="code-val">${esc(o.deliveryCode)}</div></div>` : ""}<div class="box"><strong>Deliver To:</strong><br>${esc(o.customer?.name)} · ${esc(o.customer?.phone)}${o.customer?.email ? ` · ${esc(o.customer.email)}` : ""}<br>${esc(destination)} - ${esc(o.customer?.pin)}${o.customer?.notes ? `<br><em>Customer Note: ${esc(o.customer.notes)}</em>` : ""}</div><table><thead><tr><th>Item</th><th>Options</th><th>Qty</th><th>Unit Price</th><th>Amount</th></tr></thead><tbody>${(o.items || []).map((i) => `<tr><td>${esc(i.name)}${i.note ? `<br><small>Note: ${esc(i.note)}</small>` : ""}</td><td>${esc(optionsText(i.options || { Colour: i.color }) || "—")}</td><td>${i.qty}</td><td>${inr(i.price || 0)}</td><td>${inr((i.price || 0) * i.qty)}</td></tr>`).join("")}</tbody></table><div class="totals"><div>Subtotal: ${inr(subtotal)}</div>${o.giftWrapCharge ? `<div>Gift Wrapping &amp; Note: ${inr(o.giftWrapCharge)}${o.giftNote ? ` (${esc(o.giftNote)})` : ""}</div>` : ""}<div>Delivery: ${o.delivery ? inr(o.delivery) : "Free"}</div><div style="font-size:18px;font-weight:800;color:#a64d69">Grand Total: ${inr(o.total)}</div></div><p style="margin-top:20px;font-size:12px;color:#777;text-align:center">Thank you for supporting handmade crochet in India · YARNICORN</p><button id="printBtn" type="button" style="padding:10px 20px;font-size:15px;cursor:pointer">Print / Save PDF</button></body></html>`);
+  const subtotal = o.subtotal ?? Math.max(0, (o.total || 0) - (o.delivery || 0) - (o.giftWrapCharge || 0));
+  w.document.write(`<!doctype html><html><head><title>YARNICORN Bill ${esc(o.orderNo)}</title><style>body{font-family:'Segoe UI',Arial,sans-serif;padding:24px;background:#f7dce3;color:#50333e}.sheet{max-width:720px;margin:0 auto;background:#fff8f5;border:2px dashed #eab7c5;border-radius:22px;overflow:hidden;box-shadow:0 10px 30px rgba(80,51,62,.12)}.hdr{background:linear-gradient(135deg,#a64d69,#8c3b55);color:#fff8f5;padding:22px 26px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}.hdr h1{margin:0;font-size:26px;letter-spacing:.06em}.hdr small{display:block;opacity:.9;font-size:12px;margin-top:2px}.badge{background:rgba(255,248,245,.18);border:1px solid rgba(255,248,245,.45);padding:6px 14px;border-radius:999px;font-weight:700;font-size:13px}.body{padding:22px 26px}.meta{display:grid;grid-template-columns:1fr 1fr;gap:12px;background:#f7dce3;border:1.5px dashed #eab7c5;border-radius:14px;padding:14px 16px;margin-bottom:16px;font-size:14px}.code-box{background:#fff0f4;border:2px dashed #a64d69;border-radius:14px;padding:12px;text-align:center;margin-bottom:16px}.code-val{font-size:26px;font-weight:800;letter-spacing:6px;color:#a64d69;margin-top:2px}.box{background:#fff;border:1.5px dashed #eab7c5;border-radius:14px;padding:14px 16px;margin-bottom:16px;font-size:14px}table{width:100%;border-collapse:collapse;margin-bottom:16px;background:#fff;border-radius:12px;overflow:hidden}th{background:#a64d69;color:#fff8f5;padding:10px 12px;text-align:left;font-size:13px}td{border-bottom:1px dashed #eab7c5;padding:10px 12px;font-size:14px}tr:nth-child(even) td{background:#fff8f5}.totals-wrap{display:flex;justify-content:flex-end}.totals{min-width:250px;background:#fff;border:1.5px dashed #eab7c5;border-radius:14px;overflow:hidden}.totals div{display:flex;justify-content:space-between;padding:8px 14px;font-size:14px;border-bottom:1px dashed #f3d7df}.totals .grand{background:#a64d69;color:#fff8f5;font-weight:800;font-size:16px;border:0}.foot{text-align:center;font-size:12px;color:#7a5663;margin:18px 0 8px}.actions{text-align:center;margin-top:14px}.btn{background:#a64d69;color:#fff;border:0;border-radius:999px;padding:10px 24px;font-size:14px;font-weight:700;cursor:pointer}@media print{body{background:#fff;padding:0}.sheet{box-shadow:none}.actions{display:none}}</style></head><body><div class="sheet"><div class="hdr"><div><h1>🧶 YARNICORN</h1><small>Handmade Crochet Gifts · Made with Love in India</small></div><div class="badge">ORDER BILL · ${esc(o.orderNo)}</div></div><div class="body"><div class="meta"><div><strong>Order No:</strong> ${esc(o.orderNo)}<br><strong>Date:</strong> ${esc(new Date(o.createdAt || Date.now()).toLocaleString("en-IN"))}<br><strong>Status:</strong> ${esc(o.orderStatus || "Order Placed")}</div><div><strong>Payment:</strong> ${esc(methodLabel)} (${esc(o.paymentStatus)})<br>${o.utr ? `<strong>UPI UTR:</strong> ${esc(o.utr)}<br>` : ""}${o.trackingId ? `<strong>India Post ID:</strong> ${esc(o.trackingId)}` : ""}</div></div>${o.deliveryCode ? `<div class="code-box"><div style="font-size:11px;font-weight:800;color:#7a5663;letter-spacing:1px">6-DIGIT DELIVERY VERIFICATION CODE</div><div class="code-val">${esc(o.deliveryCode)}</div></div>` : ""}<div class="box"><strong style="color:#a64d69">DELIVER TO</strong><br>${esc(o.customer?.name)} · ${esc(o.customer?.phone)}${o.customer?.email ? ` · ${esc(o.customer.email)}` : ""}<br>${esc(destination)} - ${esc(o.customer?.pin)}${o.customer?.notes ? `<br><em>Note: ${esc(o.customer.notes)}</em>` : ""}</div><table><thead><tr><th>Item</th><th>Options</th><th>Qty</th><th>Price</th><th>Amount</th></tr></thead><tbody>${(o.items || []).map((i) => `<tr><td><strong>${esc(i.name)}</strong>${i.note ? `<br><small>Note: ${esc(i.note)}</small>` : ""}</td><td>${esc(optionsText(i.options || { Colour: i.color }) || "—")}</td><td>${i.qty}</td><td>${inr(i.price || 0)}</td><td><strong>${inr((i.price || 0) * i.qty)}</strong></td></tr>`).join("")}</tbody></table><div class="totals-wrap"><div class="totals"><div><span>Subtotal</span><span>${inr(subtotal)}</span></div>${o.giftWrapCharge ? `<div><span>Gift Wrap &amp; Note</span><span>${inr(o.giftWrapCharge)}</span></div>` : ""}<div><span>Delivery</span><span>${o.delivery ? inr(o.delivery) : "Free"}</span></div><div class="grand"><span>Grand Total</span><span>${inr(o.total)}</span></div></div></div>${o.giftWrapCharge && o.giftNote ? `<p style="font-size:13px;color:#7a5663;margin-top:10px">🎁 <strong>Gift Note:</strong> ${esc(o.giftNote)}</p>` : ""}<p class="foot">Thank you for supporting handmade crochet in India · YARNICORN</p><div class="actions"><button id="printBtn" class="btn" type="button">Print / Save PDF</button></div></div></div></body></html>`);
   w.document.close();
   w.document.getElementById("printBtn")?.addEventListener("click", () => w.print());
 }
