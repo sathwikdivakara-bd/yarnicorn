@@ -296,11 +296,11 @@ function card(p, scope = "card") {
 }
 function renderGrid() {
   const g = $("#grid");
+  if (S.failed) { g.innerHTML = `<p class="muted">We could not load the shop. <button type="button" class="btn small ghost" id="retry">Try again</button></p>`; return; }
   if (!S.loaded) {
     g.innerHTML = `<div class="skeletons">${Array.from({ length: 4 }, () => '<div class="card skeleton"><div class="thumb"></div><div class="card-body"><div class="sk-line"></div><div class="sk-line short"></div></div></div>').join("")}</div>`;
     return;
   }
-  if (S.failed) { g.innerHTML = `<p class="muted">We could not load the shop. <button type="button" class="btn small ghost" id="retry">Try again</button></p>`; return; }
   let list = S.products.filter((p) => S.cat === "all" || p.category === S.cat);
   if (S.collection === "bestsellers") list = list.filter((p) => /bestseller/i.test(p.tag || ""));
   else if (S.collection === "gift-favourites") list = list.filter((p) => /gift favourite/i.test(p.tag || ""));
