@@ -1,5 +1,10 @@
-import { getStore } from "@netlify/blobs";
 import crypto from "node:crypto";
+import {
+  isEmailConfigured as defaultIsEmailConfigured,
+  renderOrderConfirmationEmail,
+  renderOtpEmail,
+  sendTransactionalEmail,
+} from "../../lib/email-service.mjs";
 
 export const config = { path: "/api/*" };
 
@@ -11,7 +16,17 @@ const DEFAULT_CATEGORIES = [
   { slug: "spiderman-collection", name: "Spider-Man Collection" },
 ];
 const PAY = ["Pending", "Paid", "Failed", "Refunded"];
-const STAT = ["Placed", "Preparing", "Shipped", "Delivered", "Cancelled"];
+const STAT = [
+  "Order Placed",
+  "Placed",
+  "Confirmed",
+  "Preparing",
+  "Packed",
+  "Shipped",
+  "Out for Delivery",
+  "Delivered",
+  "Cancelled",
+];
 const DEF_SETTINGS = {
   whatsapp: "919035656708",
   instagram: "https://instagram.com/yarnicorn",
@@ -21,6 +36,8 @@ const DEF_SETTINGS = {
   freeThreshold: 999,
   announcement: "",
   categories: DEFAULT_CATEGORIES,
+  paymentMethods: { razorpay: true, cod: true, upiOnDelivery: true },
+  featuredProductIds: [],
 };
 
 class HttpError extends Error {
@@ -41,6 +58,7 @@ const int = (v, min, max, def) => {
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def;
 };
 const sha = (s) => crypto.createHash("sha256").update(s).digest();
+const shaHex = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const safeEq = (a, b) => crypto.timingSafeEqual(sha(String(a)), sha(String(b)));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const env = (k) => process.env[k] || "";
@@ -57,20 +75,33 @@ async function withLock(key, action) {
     if (locks.get(key) === current) locks.delete(key);
   }
 }
-const store = () => getStore({ name: "yarnicorn", consistency: "strong" });
+const store = async () => {
+  const { getStore } = await import("@netlify/blobs");
+  return getStore({ name: "yarnicorn", consistency: "strong" });
+};
 
-const clientIp = (req) => (req.headers.get("x-nf-client-connection-ip") || req.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim().slice(0,100);
-async function rateLimit(s, req, scope, max, windowMs) {
-  const key = `rate:${scope}:${crypto.createHash("sha256").update(clientIp(req)).digest("hex")}`;
+const clientIp = (req) => (
+  req.headers.get("x-nf-client-connection-ip")
+  || req.headers.get("x-forwarded-for")
+  || req.headers.get("x-real-ip")
+  || "unknown"
+).split(",")[0].trim().slice(0, 100);
+
+async function rateLimit(s, req, scope, max, windowMs, extraKey = "") {
+  const ipHash = shaHex(`${clientIp(req)}:${extraKey}`);
+  const key = `rate:${scope}:${ipHash}`;
   const now = Date.now();
   let record = await s.get(key, { type: "json" });
   record = record && record.until > now ? record : { until: now + windowMs, count: 0 };
   record.count++;
   await s.setJSON(key, record);
-  if (record.count > max) bad(429, scope === "login" ? "Too many login attempts. Try again later." : "Too many requests. Try again later.");
+  if (record.count > max) {
+    bad(429, scope === "login" ? "Too many login attempts. Try again later." : "Too many requests. Try again later.");
+  }
 }
+
 async function loginRateLimit(s, req, action) {
-  const key = `rate:login:${crypto.createHash("sha256").update(clientIp(req)).digest("hex")}`;
+  const key = `rate:login:${shaHex(clientIp(req))}`;
   const now = Date.now();
   const current = await s.get(key, { type: "json" });
   const record = current && current.until > now ? current : { until: now + 15 * 60 * 1000, count: 0 };
@@ -89,11 +120,21 @@ async function readBody(req, limit = 20000) {
   try { return JSON.parse(text || "{}"); } catch { return bad(400, "Invalid JSON"); }
 }
 
-/* ---------- admin tokens ---------- */
+/* ---------- tokens ---------- */
 const sign = (payload) => crypto.createHmac("sha256", env("TOKEN_SECRET")).update(payload).digest("base64url");
 function makeToken() {
   const payload = Buffer.from(JSON.stringify({ exp: Date.now() + 12 * 3600 * 1000 })).toString("base64url");
   return `${payload}.${sign(payload)}`;
+}
+function hasValidAdminToken(req) {
+  if (!env("TOKEN_SECRET")) return false;
+  const token = req.headers.get("x-token") || "";
+  const [payload, sig] = token.split(".");
+  if (!payload || !sig || !safeEq(sig, sign(payload))) return false;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString());
+    return !!(data.exp && data.exp >= Date.now());
+  } catch { return false; }
 }
 function requireAdmin(req) {
   if (!env("TOKEN_SECRET")) bad(500, "Server is not configured");
@@ -105,7 +146,44 @@ function requireAdmin(req) {
   if (!data.exp || data.exp < Date.now()) bad(401, "Session expired. Please log in again");
 }
 
+function makeVerificationToken({ email, checkoutSessionId, jti }) {
+  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  const payload = Buffer.from(JSON.stringify({
+    type: "email_otp",
+    email,
+    sid: checkoutSessionId,
+    jti,
+    exp: Date.now() + 30 * 60 * 1000,
+  })).toString("base64url");
+  return `${payload}.${sign(payload)}`;
+}
+
+function parseVerificationToken(token, email, checkoutSessionId) {
+  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  if (!token || typeof token !== "string") bad(400, "Please verify your email with OTP before placing the order.");
+  const [payload, sig] = token.split(".");
+  if (!payload || !sig || !safeEq(sig, sign(payload))) bad(401, "Email verification is invalid. Please verify your email again.");
+  let data;
+  try { data = JSON.parse(Buffer.from(payload, "base64url").toString()); } catch { bad(401, "Email verification is invalid."); }
+  if (data.type !== "email_otp" || !data.exp || data.exp < Date.now()) {
+    bad(401, "Email verification expired. Please verify your email again.");
+  }
+  if (data.email !== email || data.sid !== checkoutSessionId || !data.jti) {
+    bad(401, "Email verification does not match this checkout session. Please verify again.");
+  }
+  return data;
+}
+
 /* ---------- data ---------- */
+function normalizePaymentMethods(raw, fallback = DEF_SETTINGS.paymentMethods) {
+  if (!raw || typeof raw !== "object") return { ...fallback };
+  return {
+    razorpay: raw.razorpay !== undefined ? Boolean(raw.razorpay) : fallback.razorpay,
+    cod: raw.cod !== undefined ? Boolean(raw.cod) : fallback.cod,
+    upiOnDelivery: raw.upiOnDelivery !== undefined ? Boolean(raw.upiOnDelivery) : fallback.upiOnDelivery,
+  };
+}
+
 async function getSettings(s) {
   const saved = (await s.get("settings", { type: "json" })) || {};
   if (saved.whatsapp === "919108186610") {
@@ -113,8 +191,13 @@ async function getSettings(s) {
     await s.setJSON("settings", saved);
   }
   const categories = normalizeCategories(saved.categories, false);
-  return { ...DEF_SETTINGS, ...saved, categories };
+  const paymentMethods = normalizePaymentMethods(saved.paymentMethods, DEF_SETTINGS.paymentMethods);
+  const featuredProductIds = Array.isArray(saved.featuredProductIds)
+    ? saved.featuredProductIds.map((x) => clean(x, 60)).filter(Boolean).slice(0, 24)
+    : [];
+  return { ...DEF_SETTINGS, ...saved, categories, paymentMethods, featuredProductIds };
 }
+
 function normalizeCategories(value, strict = true) {
   if (!Array.isArray(value)) {
     if (strict) bad(400, "Categories must be a list");
@@ -138,6 +221,7 @@ function normalizeCategories(value, strict = true) {
   }
   return categories;
 }
+
 async function readProductsVersioned(s) {
   if (typeof s.getWithMetadata === "function") {
     const result = await s.getWithMetadata("products", { type: "json" });
@@ -151,9 +235,10 @@ async function readProductsVersioned(s) {
   const serialized = value === null ? "" : JSON.stringify(value);
   return {
     products: Array.isArray(value) ? value : Array.isArray(value?.products) ? value.products : null,
-    etag: crypto.createHash("sha256").update(serialized).digest("hex"),
+    etag: shaHex(serialized),
   };
 }
+
 async function writeProducts(s, products, etag) {
   const value = { revision: crypto.randomBytes(12).toString("hex"), products };
   if (typeof s.compareAndSetJSON === "function") {
@@ -162,10 +247,10 @@ async function writeProducts(s, products, etag) {
   await s.setJSON("products", value);
   return true;
 }
+
 async function mutateProducts(s, update, message = "Products changed during this update. Please try again.") {
   return withLock("products", async () => {
     const conditionalWrites = typeof s.compareAndSetJSON === "function";
-    // Vercel Blob provides the authoritative conditional write; Netlify falls back to a read/compare.
     for (let attempt = 0; attempt < 8; attempt++) {
       const snapshot = await readProductsVersioned(s);
       const products = snapshot.products || seedProducts();
@@ -189,20 +274,50 @@ async function mutateProducts(s, update, message = "Products changed during this
     bad(409, message);
   });
 }
+
 function seedProducts() {
   const now = Date.now();
   return [
-    { id: "p_sunflower", name: "Sunflower Bloom", price: 199, stock: 15, category: "flowers", colors: ["Yellow", "Cream", "Blush Pink"], tag: "Bestseller", emoji: "🌻", description: "A cheerful hand-crocheted sunflower that never wilts. Perfect for desks and shelves.", images: [], imageVer: 0, featured: true, createdAt: now, updatedAt: now },
-    { id: "p_keychain", name: "Little Loop Keychain", price: 149, stock: 12, category: "keychains", colors: ["Blush Pink", "Copper", "Cream"], tag: "Gift favourite", emoji: "🧶", description: "A compact hand-crocheted charm to add a little colour to your keys or bag.", images: [], imageVer: 0, featured: false, createdAt: now - 86400000, updatedAt: now },
-    { id: "p_crochet_bag", name: "Everyday Crochet Pouch", price: 699, stock: 5, category: "bags", colors: ["Rose", "Cream", "Copper"], tag: "New", emoji: "👜", description: "A soft, hand-crocheted pouch for the small things you like to keep close.", images: [], imageVer: 0, featured: true, createdAt: now - 172800000, updatedAt: now },
+    {
+      id: "p_sunflower", name: "Sunflower Bloom", price: 199, discountPrice: null, stock: 15,
+      category: "flowers", colors: ["Yellow", "Cream", "Blush Pink"], tag: "Bestseller",
+      tags: ["bestseller", "flower", "desk", "gift"], emoji: "🌻",
+      description: "A cheerful hand-crocheted sunflower that never wilts. Perfect for desks and shelves.",
+      careInstructions: "Spot clean gently with a damp cloth and dry flat in shade.",
+      estimatedDelivery: "Made in 3–5 days · Ships across India in 4–7 days",
+      images: [], imageVer: 0, featured: true, active: true, createdAt: now, updatedAt: now,
+    },
+    {
+      id: "p_keychain", name: "Little Loop Keychain", price: 149, discountPrice: null, stock: 12,
+      category: "keychains", colors: ["Blush Pink", "Copper", "Cream"], tag: "Gift favourite",
+      tags: ["gift", "keychain", "charm", "trending"], emoji: "🧶",
+      description: "A compact hand-crocheted charm to add a little colour to your keys or bag.",
+      careInstructions: "Hand wash in cold water with mild soap and air dry.",
+      estimatedDelivery: "Ready to ship in 2–4 days · Delivery in 4–7 days",
+      images: [], imageVer: 0, featured: false, active: true, createdAt: now - 86400000, updatedAt: now,
+    },
+    {
+      id: "p_crochet_bag", name: "Everyday Crochet Pouch", price: 699, discountPrice: null, stock: 5,
+      category: "bags", colors: ["Rose", "Cream", "Copper"], tag: "New",
+      tags: ["new", "bag", "pouch", "trending"], emoji: "👜",
+      description: "A soft, hand-crocheted pouch for the small things you like to keep close.",
+      careInstructions: "Hand wash cold, reshape while damp, and dry flat.",
+      estimatedDelivery: "Made in 4–7 days · Delivery in 4–8 days",
+      images: [], imageVer: 0, featured: true, active: true, createdAt: now - 172800000, updatedAt: now,
+    },
   ];
 }
+
 async function getProducts(s) {
   const snapshot = await readProductsVersioned(s);
   let list = snapshot.products;
-  if (!Array.isArray(list) || !list.length) { list = seedProducts(); await writeProducts(s, list, snapshot.etag); }
+  if (!Array.isArray(list) || !list.length) {
+    list = seedProducts();
+    await writeProducts(s, list, snapshot.etag);
+  }
   return list;
 }
+
 function imageEntries(p) {
   if (Array.isArray(p.images) && p.images.length && p.images.every((image) => image && Number.isInteger(image.n) && Number.isFinite(image.v))) {
     return p.images.slice(0, 6);
@@ -210,6 +325,7 @@ function imageEntries(p) {
   const count = Math.min(6, p.imageCount || (p.imageVer ? 1 : 0));
   return Array.from({ length: count }, (_, n) => ({ n, v: p.imageVer || 0 }));
 }
+
 function normalizeOptions(value, colors = []) {
   const groups = [];
   const names = new Set();
@@ -243,63 +359,92 @@ function normalizeOptions(value, colors = []) {
   }
   return groups;
 }
+
 const productOptions = (product) => normalizeOptions(product.options, Array.isArray(product.colors) ? product.colors : []);
 const imageUrl = (p, image) => `/api/image?id=${encodeURIComponent(p.id)}&n=${image.n}&v=${image.v}`;
+const effectiveBasePrice = (p) => (Number(p.discountPrice) > 0 && Number(p.discountPrice) < Number(p.price) ? Number(p.discountPrice) : Number(p.price));
+
 const pubProduct = (p) => {
   const images = imageEntries(p).map((image) => imageUrl(p, image));
+  const discountPrice = Number(p.discountPrice) > 0 && Number(p.discountPrice) < Number(p.price) ? Number(p.discountPrice) : null;
   return {
-    id: p.id, name: p.name, price: p.price, stock: p.stock, category: p.category,
-    colors: p.colors, tag: p.tag, emoji: p.emoji, description: p.description,
+    id: p.id, name: p.name, price: p.price, discountPrice,
+    stock: p.stock, category: p.category,
+    colors: p.colors, tag: p.tag, tags: Array.isArray(p.tags) ? p.tags : [],
+    emoji: p.emoji, description: p.description,
     materials: p.materials || "", dimensions: p.dimensions || "",
-    featured: !!p.featured, createdAt: p.createdAt || p.updatedAt || 0, updatedAt: p.updatedAt || 0,
+    careInstructions: p.careInstructions || "",
+    estimatedDelivery: p.estimatedDelivery || "",
+    featured: !!p.featured, active: p.active !== false,
+    createdAt: p.createdAt || p.updatedAt || 0, updatedAt: p.updatedAt || 0,
     allowNote: !!p.allowNote, options: productOptions(p),
     image: images[0] || "", images,
   };
 };
+
 const pubOrder = (o) => ({
   orderNo: o.orderNo, createdAt: o.createdAt, updatedAt: o.updatedAt || o.createdAt, customer: o.customer, items: o.items,
-  subtotal: o.subtotal, delivery: o.delivery, total: o.total,
+  subtotal: o.subtotal, discount: o.discount || 0, delivery: o.delivery, total: o.total,
   paymentStatus: o.paymentStatus, orderStatus: o.orderStatus, paymentMethod: o.paymentMethod || "upi",
+  estimatedDelivery: o.estimatedDelivery || "Made in 3–7 days · Delivery in 4–8 days after dispatch",
   needsAttention: !!o.needsAttention, stockReduced: !!o.stockReduced, stockRestored: !!o.stockRestored,
   history: Array.isArray(o.history) ? o.history.slice(-20) : [],
 });
+
 const pubTrackedOrder = (o) => ({
-  orderNo: o.orderNo, createdAt: o.createdAt, paymentStatus: o.paymentStatus, orderStatus: o.orderStatus,
-  items: o.items.map(({ name, color, qty, options, note }) => ({ name, color, qty, ...(options ? { options } : {}), ...(note ? { note } : {}) })),
-  total: o.total,
+  orderNo: o.orderNo, createdAt: o.createdAt, updatedAt: o.updatedAt || o.createdAt,
+  paymentStatus: o.paymentStatus, orderStatus: o.orderStatus, paymentMethod: o.paymentMethod || "upi",
+  estimatedDelivery: o.estimatedDelivery || "Made in 3–7 days · Delivery in 4–8 days after dispatch",
+  items: o.items.map(({ name, color, qty, options, note, price }) => ({
+    name, color, qty, price, ...(options ? { options } : {}), ...(note ? { note } : {}),
+  })),
+  subtotal: o.subtotal, delivery: o.delivery, total: o.total,
+  history: Array.isArray(o.history) ? o.history.slice(-15).map(({ at, what }) => ({ at, what })) : [],
 });
+
 const getOrder = (s, no) => s.get(`order:${no}`, { type: "json" });
 const saveOrder = (s, o) => s.setJSON(`order:${o.orderNo}`, o);
 
-async function mutateStock(s, order, direction) {
+async function mutateStock(s, order, direction, strictStock = false) {
   return mutateProducts(s, (products) => {
     let needsAttention = false;
+    if (direction === "reduce" && strictStock) {
+      for (const it of order.items) {
+        const p = products.find((x) => x.id === it.id);
+        if (!p || p.active === false) bad(400, `${it.name} is no longer available`);
+        if (p.stock < it.qty) bad(409, p.stock > 0 ? `Only ${p.stock} left of ${p.name}` : `${p.name} is out of stock`);
+      }
+    }
     for (const it of order.items) {
       const p = products.find((x) => x.id === it.id);
       if (!p) continue;
       if (direction === "reduce") {
         if (p.stock < it.qty) needsAttention = true;
         p.stock = Math.max(0, p.stock - it.qty);
-      } else p.stock = Math.min(9999, p.stock + it.qty);
+      } else {
+        p.stock = Math.min(9999, p.stock + it.qty);
+      }
       p.updatedAt = Date.now();
     }
     return needsAttention;
   }, "Stock changed during checkout. Please try again.");
 }
-async function reduceStock(s, order) {
+
+async function reduceStock(s, order, strictStock = false) {
   if (order.stockReduced) {
     if (order.stockRestored) order.needsAttention = true;
     return !!order.needsAttention;
   }
-  const needsAttention = await mutateStock(s, order, "reduce");
+  const needsAttention = await mutateStock(s, order, "reduce", strictStock);
   order.stockReduced = true;
   order.stockRestored = false;
   order.needsAttention = needsAttention || false;
   return needsAttention;
 }
+
 async function restoreStock(s, order) {
   if (!order.stockReduced || order.stockRestored) return false;
-  await mutateStock(s, order, "restore");
+  await mutateStock(s, order, "restore", false);
   order.stockRestored = true;
   order.needsAttention = false;
   return true;
@@ -309,7 +454,8 @@ async function restoreStock(s, order) {
 const rzpOn = () => !!(env("RAZORPAY_KEY_ID") && env("RAZORPAY_KEY_SECRET"));
 async function createRzpOrder(order) {
   const auth = Buffer.from(`${env("RAZORPAY_KEY_ID")}:${env("RAZORPAY_KEY_SECRET")}`).toString("base64");
-  let r, d = {};
+  let r;
+  let d = {};
   try {
     r = await fetch("https://api.razorpay.com/v1/orders", {
       method: "POST",
@@ -322,8 +468,149 @@ async function createRzpOrder(order) {
   return d.id;
 }
 
+async function trySendOrderConfirmation(order, sendEmail, emailConfigured) {
+  if (!emailConfigured || order.confirmationEmailSent) return false;
+  try {
+    const emailPayload = renderOrderConfirmationEmail({ order, appUrl: env("APP_URL") });
+    await sendEmail({ to: order.customer.email, ...emailPayload });
+    order.confirmationEmailSent = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* ---------- OTP handlers ---------- */
+async function sendOtp(req, s, { sendEmail, emailConfigured }) {
+  await rateLimit(s, req, "otp_send", 12, 15 * 60 * 1000);
+  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  if (!emailConfigured) {
+    bad(503, "Email OTP service is not configured. Set RESEND_API_KEY and EMAIL_FROM in environment variables.");
+  }
+  const b = await readBody(req, 4000);
+  const email = clean(b.email, 120).toLowerCase();
+  const checkoutSessionId = clean(b.checkoutSessionId, 100);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) bad(400, "Enter a valid email address");
+  if (checkoutSessionId.length < 8) bad(400, "Invalid checkout session. Please refresh and try again.");
+
+  await rateLimit(s, req, "otp_email", 6, 15 * 60 * 1000, email);
+  const otpKey = `otp:${shaHex(email)}`;
+  const now = Date.now();
+  const existing = await s.get(otpKey, { type: "json" });
+  if (existing && existing.cooldownUntil > now) {
+    const wait = Math.max(1, Math.ceil((existing.cooldownUntil - now) / 1000));
+    bad(429, `Please wait ${wait} seconds before requesting a new code.`);
+  }
+
+  const otp = String(crypto.randomInt(100000, 1000000));
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = shaHex(`${salt}:${otp}:${env("TOKEN_SECRET")}`);
+  const record = {
+    email,
+    checkoutSessionId,
+    salt,
+    hash,
+    attempts: 0,
+    expiresAt: now + 5 * 60 * 1000,
+    cooldownUntil: now + 60 * 1000,
+  };
+  await s.setJSON(otpKey, record);
+  const tpl = renderOtpEmail({ otp, expiresMinutes: 5 });
+  try {
+    await sendEmail({ to: email, ...tpl });
+  } catch (err) {
+    await s.delete(otpKey);
+    throw err;
+  }
+  return J({ sent: true, cooldownSeconds: 60, expiresInSeconds: 300 });
+}
+
+async function verifyOtp(req, s) {
+  await rateLimit(s, req, "otp_verify", 25, 15 * 60 * 1000);
+  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  const b = await readBody(req, 4000);
+  const email = clean(b.email, 120).toLowerCase();
+  const checkoutSessionId = clean(b.checkoutSessionId, 100);
+  const otp = String(b.otp || "").replace(/\D/g, "");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) bad(400, "Enter a valid email address");
+  if (checkoutSessionId.length < 8) bad(400, "Invalid checkout session");
+  if (!/^\d{6}$/.test(otp)) bad(400, "Enter the 6-digit verification code");
+
+  const otpKey = `otp:${shaHex(email)}`;
+  return withLock(otpKey, async () => {
+    const record = await s.get(otpKey, { type: "json" });
+    const now = Date.now();
+    if (!record || record.expiresAt < now) {
+      if (record) await s.delete(otpKey);
+      bad(400, "Verification code has expired or was not found. Please request a new one.");
+    }
+    if (record.checkoutSessionId !== checkoutSessionId) {
+      bad(400, "Verification code belongs to a different checkout session. Please request a new code.");
+    }
+    if (record.attempts >= 5) {
+      await s.delete(otpKey);
+      bad(429, "Too many incorrect attempts. Please request a new verification code.");
+    }
+    const candidateHash = shaHex(`${record.salt}:${otp}:${env("TOKEN_SECRET")}`);
+    if (!safeEq(candidateHash, record.hash)) {
+      record.attempts += 1;
+      await s.setJSON(otpKey, record);
+      const remaining = Math.max(0, 5 - record.attempts);
+      if (remaining === 0) {
+        await s.delete(otpKey);
+        bad(429, "Too many incorrect attempts. Please request a new verification code.");
+      }
+      bad(400, `Incorrect verification code. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.`);
+    }
+
+    await s.delete(otpKey);
+    const jti = crypto.randomBytes(12).toString("hex");
+    await s.setJSON(`otp_token:${jti}`, {
+      email,
+      checkoutSessionId,
+      used: false,
+      expiresAt: now + 30 * 60 * 1000,
+    });
+    const verificationToken = makeVerificationToken({ email, checkoutSessionId, jti });
+    return J({ verified: true, verificationToken });
+  });
+}
+
 /* ---------- public handlers ---------- */
-async function placeOrder(req, s) {
+async function searchProducts(url, s) {
+  const q = clean(url.searchParams.get("q"), 100).toLowerCase();
+  const category = clean(url.searchParams.get("category"), 48).toLowerCase();
+  const sort = clean(url.searchParams.get("sort"), 24);
+  const limit = int(url.searchParams.get("limit"), 1, 100, 48);
+
+  const allActive = (await getProducts(s)).filter((p) => p.active !== false).map(pubProduct);
+  let matched = allActive.filter((p) => {
+    if (category && category !== "all" && p.category !== category) return false;
+    if (!q) return true;
+    const hay = [
+      p.name,
+      p.category,
+      p.description,
+      p.tag,
+      ...(Array.isArray(p.tags) ? p.tags : []),
+      p.materials,
+    ].join(" ").toLowerCase();
+    return q.split(/\s+/).every((term) => hay.includes(term));
+  });
+
+  if (sort === "price-low") matched.sort((a, b) => effectiveBasePrice(a) - effectiveBasePrice(b));
+  else if (sort === "price-high") matched.sort((a, b) => effectiveBasePrice(b) - effectiveBasePrice(a));
+  else if (sort === "name") matched.sort((a, b) => a.name.localeCompare(b.name));
+  else matched.sort((a, b) => (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
+
+  const suggestions = q
+    ? matched.slice(0, 5).map((p) => ({ id: p.id, name: p.name, category: p.category, price: effectiveBasePrice(p), image: p.image, emoji: p.emoji }))
+    : [];
+
+  return J({ products: matched.slice(0, limit), count: matched.length, query: q, suggestions });
+}
+
+async function placeOrder(req, s, { sendEmail, emailConfigured }) {
   const b = await readBody(req);
   const c = b.customer || {};
   let phone = String(c.phone || "").replace(/\D/g, "");
@@ -342,12 +629,54 @@ async function placeOrder(req, s) {
   if (customer.address.length < 10) bad(400, "Please enter your full address");
   if (!/^[1-9]\d{5}$/.test(customer.pin)) bad(400, "Enter a valid 6-digit PIN code");
 
+  const checkoutSessionId = clean(b.checkoutSessionId, 100);
+  const idempotencyKey = clean(b.idempotencyKey, 120);
+  if (idempotencyKey.length >= 8) {
+    const idemRecord = await s.get(`idem:${shaHex(idempotencyKey)}`, { type: "json" });
+    if (idemRecord?.orderNo) {
+      const existingOrder = await getOrder(s, idemRecord.orderNo);
+      if (existingOrder) {
+        return J({
+          order: pubOrder(existingOrder),
+          razorpay: existingOrder.razorpayOrderId && existingOrder.paymentStatus !== "Paid"
+            ? { keyId: env("RAZORPAY_KEY_ID"), orderId: existingOrder.razorpayOrderId, amount: existingOrder.total * 100 }
+            : null,
+          deduplicated: true,
+        }, 200);
+      }
+    }
+  }
+
+  const tokenData = parseVerificationToken(b.verificationToken, customer.email, checkoutSessionId);
+  const otpTokenKey = `otp_token:${tokenData.jti}`;
+  const otpTokenRecord = await s.get(otpTokenKey, { type: "json" });
+  if (!otpTokenRecord || otpTokenRecord.used || otpTokenRecord.expiresAt < Date.now()) {
+    bad(401, "Email verification has already been used or expired. Please verify your email again.");
+  }
+
+  const settings = await getSettings(s);
+  const requestedMethod = clean(b.paymentMethod, 32).toLowerCase() || (rzpOn() && settings.paymentMethods.razorpay ? "razorpay" : "cod");
+  if (!["razorpay", "cod", "upi_on_delivery"].includes(requestedMethod)) {
+    bad(400, "Invalid payment method selected");
+  }
+  if (requestedMethod === "razorpay" && (!settings.paymentMethods.razorpay || !rzpOn())) {
+    bad(400, "Online payment is currently unavailable. Please choose Cash on Delivery or UPI on Delivery.");
+  }
+  if (requestedMethod === "cod" && !settings.paymentMethods.cod) {
+    bad(400, "Cash on Delivery is currently unavailable.");
+  }
+  if (requestedMethod === "upi_on_delivery" && !settings.paymentMethods.upiOnDelivery) {
+    bad(400, "UPI on Delivery is currently unavailable.");
+  }
+
   if (!Array.isArray(b.items) || !b.items.length || b.items.length > 30) bad(400, "Your cart is empty");
   const products = await getProducts(s);
   const lines = new Map();
   const perProduct = new Map();
+  let discountTotal = 0;
+
   for (const raw of b.items) {
-    const p = products.find((x) => x.id === raw?.id);
+    const p = products.find((x) => x.id === raw?.id && x.active !== false);
     if (!p) bad(400, "A product in your cart is no longer available");
     const qty = int(raw.qty, 1, 99, 0);
     if (!qty) bad(400, "Invalid quantity");
@@ -361,65 +690,132 @@ async function placeOrder(req, s) {
     }
     const color = options.Colour || options.Color || (Array.isArray(p.colors) && p.colors.includes(raw.color) ? raw.color : p.colors?.[0] || "");
     const note = p.allowNote ? clean(raw.note, 80) : "";
-    const total = (perProduct.get(p.id) || 0) + qty;
-    if (total > p.stock) bad(409, p.stock > 0 ? `Only ${p.stock} left of ${p.name}` : `${p.name} is out of stock`);
-    perProduct.set(p.id, total);
-    const unitPrice = p.price + extraPrice;
+    const totalQty = (perProduct.get(p.id) || 0) + qty;
+    if (totalQty > p.stock) bad(409, p.stock > 0 ? `Only ${p.stock} left of ${p.name}` : `${p.name} is out of stock`);
+    perProduct.set(p.id, totalQty);
+    const baseSelling = effectiveBasePrice(p);
+    if (baseSelling < p.price) discountTotal += (p.price - baseSelling) * qty;
+    const unitPrice = baseSelling + extraPrice;
     const key = `${p.id}|${JSON.stringify(options)}|${note}`;
     const cover = imageEntries(p)[0];
-    const line = lines.get(key) || { id: p.id, name: p.name, color, options, note, qty: 0, price: unitPrice, emoji: p.emoji, image: cover ? imageUrl(p, cover) : "" };
+    const line = lines.get(key) || {
+      id: p.id, name: p.name, color, options, note, qty: 0,
+      price: unitPrice, emoji: p.emoji, image: cover ? imageUrl(p, cover) : "",
+    };
     line.qty += qty;
     lines.set(key, line);
   }
+
   const items = [...lines.values()];
-  const settings = await getSettings(s);
   const subtotal = items.reduce((t, i) => t + i.price * i.qty, 0);
   const delivery = settings.freeThreshold > 0 && subtotal >= settings.freeThreshold ? 0 : settings.deliveryCharge;
   const d = new Date();
   const orderNo = `YC-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+  const isPayOnDelivery = requestedMethod === "cod" || requestedMethod === "upi_on_delivery";
   const order = {
-    orderNo, createdAt: d.toISOString(), updatedAt: d.toISOString(), customer, items, subtotal, delivery, total: subtotal + delivery,
-    paymentStatus: "Pending", orderStatus: "Placed", razorpayOrderId: "", razorpayPaymentId: "",
-    paymentMethod: rzpOn() ? "razorpay" : "upi", stockReduced: false, stockRestored: false, needsAttention: false,
-    history: [{ at: d.toISOString(), who: "customer", what: "Order placed" }],
+    orderNo,
+    createdAt: d.toISOString(),
+    updatedAt: d.toISOString(),
+    customer,
+    items,
+    subtotal,
+    discount: discountTotal,
+    delivery,
+    total: subtotal + delivery,
+    paymentStatus: "Pending",
+    orderStatus: isPayOnDelivery ? "Confirmed" : "Order Placed",
+    razorpayOrderId: "",
+    razorpayPaymentId: "",
+    paymentMethod: requestedMethod,
+    emailVerified: true,
+    confirmationEmailSent: false,
+    estimatedDelivery: "Made in 3–7 days · Delivery in 4–8 days after dispatch",
+    stockReduced: false,
+    stockRestored: false,
+    needsAttention: false,
+    history: [{
+      at: d.toISOString(),
+      who: "customer",
+      what: isPayOnDelivery ? `Order confirmed (${requestedMethod === "cod" ? "Cash on Delivery" : "UPI on Delivery"})` : "Order placed",
+    }],
   };
+
   let razorpay = null;
-  if (rzpOn()) {
+  if (requestedMethod === "razorpay") {
     order.razorpayOrderId = await createRzpOrder(order);
     razorpay = { keyId: env("RAZORPAY_KEY_ID"), orderId: order.razorpayOrderId, amount: order.total * 100 };
+  } else {
+    await reduceStock(s, order, true);
+    await trySendOrderConfirmation(order, sendEmail, emailConfigured);
   }
+
   await saveOrder(s, order);
+  await s.setJSON(otpTokenKey, { ...otpTokenRecord, used: true, usedAt: Date.now(), orderNo });
+  if (idempotencyKey.length >= 8) {
+    await s.setJSON(`idem:${shaHex(idempotencyKey)}`, { orderNo, createdAt: d.toISOString() });
+  }
   return J({ order: pubOrder(order), razorpay }, 201);
 }
 
-async function setOrderPaid(s, orderNo, pid, who) {
+async function setOrderPaid(s, orderNo, pid, who, { sendEmail, emailConfigured } = {}) {
   return withLock(`order:${orderNo}`, async () => {
     const order = await getOrder(s, orderNo);
     if (!order) return null;
     if (order.paymentStatus !== "Paid" || !order.stockReduced) {
       order.paymentStatus = "Paid";
+      if (order.orderStatus === "Order Placed" || order.orderStatus === "Placed") {
+        order.orderStatus = "Confirmed";
+      }
       order.razorpayPaymentId = pid.slice(0, 60);
-      await reduceStock(s, order);
+      await reduceStock(s, order, false);
       order.updatedAt = new Date().toISOString();
       order.history = Array.isArray(order.history) ? order.history : [];
       order.history.push({ at: order.updatedAt, who, what: "Payment captured" });
+      if (sendEmail && emailConfigured) {
+        await trySendOrderConfirmation(order, sendEmail, emailConfigured);
+      }
       await saveOrder(s, order);
     }
     return order;
   });
 }
 
-async function markPaidFromRazorpay(s, rid, pid = "") {
+async function setOrderFailed(s, orderNo, reason, who) {
+  return withLock(`order:${orderNo}`, async () => {
+    const order = await getOrder(s, orderNo);
+    if (!order || order.paymentStatus === "Paid") return order;
+    if (order.paymentStatus !== "Failed") {
+      order.paymentStatus = "Failed";
+      order.updatedAt = new Date().toISOString();
+      order.history = Array.isArray(order.history) ? order.history : [];
+      order.history.push({ at: order.updatedAt, who, what: `Payment failed${reason ? `: ${clean(reason, 80)}` : ""}` });
+      await saveOrder(s, order);
+    }
+    return order;
+  });
+}
+
+async function markPaidFromRazorpay(s, rid, pid = "", emailOpts = {}) {
   const { blobs } = await s.list({ prefix: "order:" });
   for (const x of blobs) {
     const order = await s.get(x.key, { type: "json" });
     if (!order || order.razorpayOrderId !== rid) continue;
-    return setOrderPaid(s, order.orderNo, pid, "Razorpay");
+    return setOrderPaid(s, order.orderNo, pid, "Razorpay", emailOpts);
   }
   return null;
 }
 
-async function verifyPayment(req, s) {
+async function markFailedFromRazorpay(s, rid, reason = "") {
+  const { blobs } = await s.list({ prefix: "order:" });
+  for (const x of blobs) {
+    const order = await s.get(x.key, { type: "json" });
+    if (!order || order.razorpayOrderId !== rid) continue;
+    return setOrderFailed(s, order.orderNo, reason, "Razorpay");
+  }
+  return null;
+}
+
+async function verifyPayment(req, s, emailOpts) {
   if (!rzpOn()) bad(400, "Online payments are not enabled");
   const b = await readBody(req);
   const order = await getOrder(s, clean(b.orderNo, 40));
@@ -429,7 +825,7 @@ async function verifyPayment(req, s) {
   if (!order || !order.razorpayOrderId || order.razorpayOrderId !== rid || !pid || !sig) bad(400, "Invalid payment details");
   const expected = crypto.createHmac("sha256", env("RAZORPAY_KEY_SECRET")).update(`${rid}|${pid}`).digest("hex");
   if (!safeEq(expected, sig)) bad(400, "Payment verification failed");
-  const updated = await setOrderPaid(s, order.orderNo, pid, "Razorpay");
+  const updated = await setOrderPaid(s, order.orderNo, pid, "Razorpay", emailOpts);
   return J({ order: pubOrder(updated) });
 }
 
@@ -438,9 +834,38 @@ async function track(req, url, s) {
   const no = clean(url.searchParams.get("order"), 40).toUpperCase();
   let phone = String(url.searchParams.get("phone") || "").replace(/\D/g, "");
   if (phone.length > 10) phone = phone.slice(-10);
+  const email = clean(url.searchParams.get("email"), 120).toLowerCase();
   const order = no ? await getOrder(s, no) : null;
-  if (!order || order.customer.phone !== phone) bad(404, "No order found with those details");
+  const phoneMatches = phone && order && order.customer.phone === phone;
+  const emailMatches = email && order && order.customer.email === email;
+  if (!order || (!phoneMatches && !emailMatches)) bad(404, "No order found with those details");
   return J({ order: pubTrackedOrder(order) });
+}
+
+async function subscribeNewsletter(req, s) {
+  await rateLimit(s, req, "newsletter", 15, 15 * 60 * 1000);
+  const b = await readBody(req, 2000);
+  const email = clean(b.email, 120).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) bad(400, "Enter a valid email address");
+  const key = `newsletter:${shaHex(email)}`;
+  const existing = await s.get(key, { type: "json" });
+  if (existing) return J({ subscribed: true, alreadySubscribed: true });
+  await s.setJSON(key, { email, subscribedAt: new Date().toISOString() });
+  return J({ subscribed: true, alreadySubscribed: false }, 201);
+}
+
+async function submitContact(req, s) {
+  await rateLimit(s, req, "contact", 10, 15 * 60 * 1000);
+  const b = await readBody(req, 5000);
+  const name = clean(b.name, 80);
+  const email = clean(b.email, 120).toLowerCase();
+  const message = clean(b.message, 600);
+  if (name.length < 2) bad(400, "Please enter your name");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) bad(400, "Enter a valid email address");
+  if (message.length < 10) bad(400, "Please enter a message (at least 10 characters)");
+  const id = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+  await s.setJSON(`contact:${id}`, { id, name, email, message, createdAt: new Date().toISOString() });
+  return J({ received: true, id }, 201);
 }
 
 async function lookupPincode(req, url, s) {
@@ -503,20 +928,36 @@ async function adminStats(s) {
   const orders = (await Promise.all(blobs.map((x) => s.get(x.key, { type: "json" })))).filter(Boolean);
   const today = new Date().toISOString().slice(0, 10);
   const products = await getProducts(s);
-  return J({ stats: {
-    totalOrders: orders.length,
-    unpaidCount: orders.filter((o) => o.paymentStatus === "Pending" || o.paymentStatus === "Failed").length,
-    paidRevenue: orders.filter((o) => o.paymentStatus === "Paid" && o.orderStatus !== "Cancelled").reduce((n, o) => n + o.total, 0),
-    ordersToday: orders.filter((o) => String(o.createdAt).startsWith(today)).length,
-    lowStockCount: products.filter((p) => p.stock <= 3).length,
-  } });
+  const days = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 86400000);
+    const iso = d.toISOString().slice(0, 10);
+    const dayOrders = orders.filter((o) => String(o.createdAt).startsWith(iso) && o.orderStatus !== "Cancelled");
+    const revenue = dayOrders.filter((o) => o.paymentStatus === "Paid").reduce((sum, o) => sum + o.total, 0);
+    days.push({ date: iso, orders: dayOrders.length, revenue });
+  }
+  return J({
+    stats: {
+      totalOrders: orders.length,
+      totalProducts: products.length,
+      activeProducts: products.filter((p) => p.active !== false).length,
+      unpaidCount: orders.filter((o) => (o.paymentStatus === "Pending" || o.paymentStatus === "Failed") && o.orderStatus !== "Cancelled").length,
+      paidRevenue: orders.filter((o) => o.paymentStatus === "Paid" && o.orderStatus !== "Cancelled").reduce((n, o) => n + o.total, 0),
+      confirmedOrders: orders.filter((o) => o.orderStatus === "Confirmed").length,
+      deliveredOrders: orders.filter((o) => o.orderStatus === "Delivered").length,
+      cancelledOrders: orders.filter((o) => o.orderStatus === "Cancelled").length,
+      ordersToday: orders.filter((o) => String(o.createdAt).startsWith(today)).length,
+      lowStockCount: products.filter((p) => p.active !== false && p.stock <= 3).length,
+      dailySales: days,
+    },
+  });
 }
 
 async function adminOrders(s) {
   const { blobs } = await s.list({ prefix: "order:" });
   const orders = (await Promise.all(blobs.map((x) => s.get(x.key, { type: "json" })))).filter(Boolean);
   orders.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  return J({ orders });
+  return J({ orders: orders.map((o) => ({ ...pubOrder(o), razorpayOrderId: o.razorpayOrderId || "", razorpayPaymentId: o.razorpayPaymentId || "" })) });
 }
 
 async function adminOrderUpdate(req, s) {
@@ -527,7 +968,7 @@ async function adminOrderUpdate(req, s) {
     if (!order) bad(404, "Order not found");
     if (b.paymentStatus !== undefined) {
       if (!PAY.includes(b.paymentStatus)) bad(400, "Invalid payment status");
-      if (b.paymentStatus === "Paid") await reduceStock(s, order);
+      if (b.paymentStatus === "Paid") await reduceStock(s, order, false);
       if (b.paymentStatus === "Refunded") await restoreStock(s, order);
       order.paymentStatus = b.paymentStatus;
     }
@@ -538,7 +979,11 @@ async function adminOrderUpdate(req, s) {
     }
     order.updatedAt = new Date().toISOString();
     order.history = Array.isArray(order.history) ? order.history : [];
-    order.history.push({ at: order.updatedAt, who: "admin", what: `${b.paymentStatus ? `Payment: ${b.paymentStatus}` : ""}${b.paymentStatus && b.orderStatus ? "; " : ""}${b.orderStatus ? `Order: ${b.orderStatus}` : ""}` });
+    order.history.push({
+      at: order.updatedAt,
+      who: "admin",
+      what: `${b.paymentStatus ? `Payment: ${b.paymentStatus}` : ""}${b.paymentStatus && b.orderStatus ? "; " : ""}${b.orderStatus ? `Order: ${b.orderStatus}` : ""}`,
+    });
     await saveOrder(s, order);
     return order;
   });
@@ -555,6 +1000,10 @@ async function adminProductSave(req, s) {
     if (name.length < 2) bad(400, "Product name is required");
     const price = int(b.price, 1, 1000000, 0);
     if (!price) bad(400, "Enter a valid price");
+    let discountPrice = b.discountPrice === "" || b.discountPrice === null || b.discountPrice === undefined
+      ? null
+      : int(b.discountPrice, 1, price - 1, -1);
+    if (discountPrice === -1) bad(400, "Discount price must be less than the regular price");
     if (!categories.some((category) => category.slug === b.category) && b.category !== existing?.category) {
       bad(400, "Choose a valid category");
     }
@@ -565,12 +1014,18 @@ async function adminProductSave(req, s) {
     const options = normalizeOptions(optionInput, colors);
     const colourGroup = options.find((group) => ["colour", "color"].includes(group.name.toLowerCase()));
     colors = colourGroup ? colourGroup.values.map((value) => value.name) : [];
+    const tagsRaw = Array.isArray(b.tags) ? b.tags : String(b.tags ?? existing?.tags?.join(",") ?? "").split(",");
+    const tags = [...new Set(tagsRaw.map((t) => clean(t, 32).toLowerCase()).filter(Boolean))].slice(0, 10);
     const p = existing || { id: `p_${crypto.randomBytes(5).toString("hex")}`, imageVer: 0, createdAt: Date.now() };
     Object.assign(p, {
-      name, price, stock: int(b.stock, 0, 9999, 0), category: b.category, colors,
-      tag: clean(b.tag, 24), emoji: clean(b.emoji, 8) || "🧶", description: clean(b.description, 600),
+      name, price, discountPrice, stock: int(b.stock, 0, 9999, 0), category: b.category, colors,
+      tag: clean(b.tag, 24), tags, emoji: clean(b.emoji, 8) || "🧶", description: clean(b.description, 600),
       materials: clean(b.materials, 160), dimensions: clean(b.dimensions, 100),
-      featured: b.featured === true, options,
+      careInstructions: clean(b.careInstructions ?? existing?.careInstructions, 300),
+      estimatedDelivery: clean(b.estimatedDelivery ?? existing?.estimatedDelivery, 120),
+      featured: b.featured === true,
+      active: b.active === undefined ? (existing ? existing.active !== false : true) : b.active !== false,
+      options,
       allowNote: b.allowNote === undefined ? !!existing?.allowNote : b.allowNote === true,
       updatedAt: Date.now(),
     });
@@ -706,13 +1161,21 @@ async function adminSettingsSave(req, s) {
     freeThreshold: int(b.freeThreshold, 0, 100000, cur.freeThreshold),
     announcement: clean(b.announcement ?? cur.announcement, 160),
     categories: b.categories === undefined ? cur.categories : normalizeCategories(b.categories),
+    paymentMethods: b.paymentMethods === undefined ? cur.paymentMethods : normalizePaymentMethods(b.paymentMethods, cur.paymentMethods),
+    featuredProductIds: Array.isArray(b.featuredProductIds)
+      ? b.featuredProductIds.map((x) => clean(x, 60)).filter(Boolean).slice(0, 24)
+      : cur.featuredProductIds,
   };
   await s.setJSON("settings", next);
   return J({ settings: next });
 }
 
 /* ---------- router ---------- */
-export function createApiHandler(storeFactory = store) {
+export function createApiHandler(storeFactory = store, runtime = {}) {
+  const sendEmail = runtime.sendEmail || sendTransactionalEmail;
+  const emailConfigured = typeof runtime.sendEmail === "function" || defaultIsEmailConfigured();
+  const emailOpts = { sendEmail, emailConfigured };
+
   return async (req) => {
     try {
       const url = new URL(req.url);
@@ -722,24 +1185,34 @@ export function createApiHandler(storeFactory = store) {
         .replace(/\/+$/, "") || "/";
       const m = req.method;
       let requestStore;
-      const getRequestStore = () => {
-        if (!requestStore) requestStore = storeFactory();
+      const getRequestStore = async () => {
+        if (!requestStore) requestStore = await storeFactory();
         return requestStore;
       };
 
       if (path === "/products" && m === "GET") {
-        const products = (await getProducts(getRequestStore())).map(pubProduct).sort((a, b) => (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
-        return J({ products, categories: (await getSettings(getRequestStore())).categories });
+        const s = await getRequestStore();
+        const includeInactive = url.searchParams.get("includeInactive") === "1" && hasValidAdminToken(req);
+        const products = (await getProducts(s))
+          .filter((p) => includeInactive || p.active !== false)
+          .map(pubProduct)
+          .sort((a, b) => (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
+        return J({ products, categories: (await getSettings(s)).categories });
       }
+      if (path === "/search" && m === "GET") return await searchProducts(url, await getRequestStore());
       if (path === "/settings" && m === "GET") {
-        const st = await getSettings(getRequestStore());
-        return J({ settings: { ...st, razorpayEnabled: rzpOn() } });
+        const st = await getSettings(await getRequestStore());
+        return J({ settings: { ...st, razorpayEnabled: rzpOn(), emailOtpConfigured: emailConfigured } });
       }
-      if (path === "/pincode" && m === "GET") return await lookupPincode(req, url, getRequestStore());
-      if (path === "/image" && m === "GET") return await image(url, getRequestStore());
-      if (path === "/order" && m === "POST") return await placeOrder(req, getRequestStore());
-      if (path === "/verify" && m === "POST") return await verifyPayment(req, getRequestStore());
-      if (path === "/track" && m === "GET") return await track(req, url, getRequestStore());
+      if (path === "/pincode" && m === "GET") return await lookupPincode(req, url, await getRequestStore());
+      if (path === "/image" && m === "GET") return await image(url, await getRequestStore());
+      if (path === "/otp/send" && m === "POST") return await sendOtp(req, await getRequestStore(), emailOpts);
+      if (path === "/otp/verify" && m === "POST") return await verifyOtp(req, await getRequestStore());
+      if (path === "/order" && m === "POST") return await placeOrder(req, await getRequestStore(), emailOpts);
+      if (path === "/verify" && m === "POST") return await verifyPayment(req, await getRequestStore(), emailOpts);
+      if (path === "/track" && m === "GET") return await track(req, url, await getRequestStore());
+      if (path === "/newsletter" && m === "POST") return await subscribeNewsletter(req, await getRequestStore());
+      if (path === "/contact" && m === "POST") return await submitContact(req, await getRequestStore());
       if (path === "/razorpay-webhook" && m === "POST") {
         if (!env("RAZORPAY_WEBHOOK_SECRET")) return J({ error: "Webhook is not configured" }, 500);
         const raw = await req.text();
@@ -753,23 +1226,29 @@ export function createApiHandler(storeFactory = store) {
           const payment = payload.payload?.payment?.entity;
           const razorpayOrder = payload.payload?.order?.entity;
           const rid = payment?.order_id || razorpayOrder?.id || "";
-          if (rid) await markPaidFromRazorpay(getRequestStore(), rid, payment?.id || "");
+          if (rid) await markPaidFromRazorpay(await getRequestStore(), rid, payment?.id || "", emailOpts);
+        } else if (payload.event === "payment.failed") {
+          const payment = payload.payload?.payment?.entity;
+          if (payment?.order_id) await markFailedFromRazorpay(await getRequestStore(), payment.order_id, payment.error_description || "");
         }
         return J({ received: true });
       }
-      if (path === "/admin/login" && m === "POST") return await adminLogin(req, getRequestStore());
+      if (path === "/admin/login" && m === "POST") return await adminLogin(req, await getRequestStore());
 
       if (path.startsWith("/admin/")) {
         requireAdmin(req);
-        if (path === "/admin/orders" && m === "GET") return await adminOrders(getRequestStore());
-        if (path === "/admin/stats" && m === "GET") return await adminStats(getRequestStore());
-        if (path === "/admin/order" && m === "POST") return await adminOrderUpdate(req, getRequestStore());
-        if (path === "/admin/product-image" && m === "POST") return await adminProductImageUpload(req, getRequestStore());
-        if (path === "/admin/product-image" && m === "DELETE") return await adminProductImageDelete(url, getRequestStore());
-        if (path === "/admin/product" && m === "POST") return await adminProductSave(req, getRequestStore());
-        if (path === "/admin/product" && m === "DELETE") return await adminProductDelete(url, getRequestStore());
-        if (path === "/admin/settings" && m === "GET") return J({ settings: { ...await getSettings(getRequestStore()), razorpayEnabled: rzpOn() } });
-        if (path === "/admin/settings" && m === "POST") return await adminSettingsSave(req, getRequestStore());
+        const s = await getRequestStore();
+        if (path === "/admin/orders" && m === "GET") return await adminOrders(s);
+        if (path === "/admin/stats" && m === "GET") return await adminStats(s);
+        if (path === "/admin/order" && m === "POST") return await adminOrderUpdate(req, s);
+        if (path === "/admin/product-image" && m === "POST") return await adminProductImageUpload(req, s);
+        if (path === "/admin/product-image" && m === "DELETE") return await adminProductImageDelete(url, s);
+        if (path === "/admin/product" && m === "POST") return await adminProductSave(req, s);
+        if (path === "/admin/product" && m === "DELETE") return await adminProductDelete(url, s);
+        if (path === "/admin/settings" && m === "GET") {
+          return J({ settings: { ...await getSettings(s), razorpayEnabled: rzpOn(), emailOtpConfigured: emailConfigured } });
+        }
+        if (path === "/admin/settings" && m === "POST") return await adminSettingsSave(req, s);
       }
       return J({ error: "Not found" }, 404);
     } catch (e) {

@@ -1,7 +1,9 @@
 import { createApiHandler } from "../netlify/functions/api.mjs";
-import { VercelBlobStore } from "../lib/vercel-blob-store.mjs";
 
-const handleApi = createApiHandler(() => new VercelBlobStore());
+const handleApi = createApiHandler(async () => {
+  const { VercelBlobStore } = await import("../lib/vercel-blob-store.mjs");
+  return new VercelBlobStore();
+});
 const hasBlobCredentials = () => !!process.env.BLOB_READ_WRITE_TOKEN
   || !!process.env.ADMIN_READ_WRITE_TOKEN
   || !!(process.env.BLOB_STORE_ID && process.env.VERCEL_OIDC_TOKEN);
