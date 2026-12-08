@@ -702,11 +702,150 @@ function renderDrawer() {
         ${o.deliveryCode ? `<div>6-Digit Delivery Code: <strong style="color:var(--accent);letter-spacing:2px">${esc(o.deliveryCode)}</strong></div>` : ""}
         ${o.trackingId ? `<div>India Post Tracking: <strong>${esc(o.trackingId)}</strong></div>` : ""}
         <div class="muted" style="margin-top:.25rem">${o.items.map((i) => `${esc(i.name)} × ${i.qty}`).join(", ")}</div>
+        <div class="row" style="margin-top:.5rem"><button type="button" class="btn small ghost" data-order-pdf="${esc(o.orderNo)}">Download Bill PDF</button></div>
       </div>`).join("") + `<button type="button" class="btn ghost" style="width:100%" data-d="close">Back to shop</button>`;
     }
   } else {
     renderDone(body, title);
   }
+}
+function pdfSafeText(str) {
+  return String(str ?? "")
+    .replace(/₹/g, "Rs. ")
+    .replace(/[—–]/g, "-")
+    .replace(/·/g, "-")
+    .replace(/×/g, "x")
+    .replace(/[^\x20-\x7E]/g, " ")
+    .replace(/\\/g, "\\\\")
+    .replace(/\(/g, "\\(")
+    .replace(/\)/g, "\\)");
+}
+function wrapPdfLines(text, maxChars = 76) {
+  const words = String(text ?? "").split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = "";
+  for (const w of words) {
+    if (!line) { line = w; continue; }
+    if ((line + " " + w).length <= maxChars) line += " " + w;
+    else { lines.push(line); line = w; }
+  }
+  if (line) lines.push(line);
+  return lines.length ? lines : [""];
+}
+function buildOrderBillPdfBlob(o) {
+  const destination = [o.customer?.address, o.customer?.locality, o.customer?.district, o.customer?.state].filter(Boolean).join(", ");
+  const methodLabel = o.paymentMethod === "cod" ? "Cash on Delivery" : o.paymentMethod === "upi_on_delivery" ? "UPI on Delivery" : o.paymentMethod === "upi_scanner" ? "UPI QR Scanner" : "Razorpay";
+  const subtotal = o.subtotal ?? Math.max(0, (o.total || 0) - (o.delivery || 0));
+  const ops = [];
+  let y = 795;
+  const draw = (text, { x = 44, size = 10, bold = false, gap = 15 } = {}) => {
+    if (y < 52) return;
+    ops.push(`BT /${bold ? "F2" : "F1"} ${size} Tf 1 0 0 1 ${x} ${y} Tm (${pdfSafeText(text)}) Tj ET`);
+    y -= gap;
+  };
+  const hr = () => {
+    if (y < 56) return;
+    ops.push(`0.8 w 0.85 0.65 0.72 RG 44 ${y + 6} m 551 ${y + 6} l S 0 0 0 RG`);
+    y -= 10;
+  };
+
+  draw("YARNICORN - ORDER BILL", { size: 18, bold: true, gap: 22 });
+  draw("Handmade Crochet Gifts - India", { size: 10, gap: 16 });
+  hr();
+  draw(`Order No: ${o.orderNo}`, { size: 11, bold: true, gap: 15 });
+  draw(`Date: ${new Date(o.createdAt || Date.now()).toLocaleString("en-IN")}`, { gap: 14 });
+  draw(`Payment: ${methodLabel} (${o.paymentStatus})`, { gap: 14 });
+  draw(`Order Status: ${o.orderStatus || "Order Placed"}`, { gap: 14 });
+  if (o.utr) draw(`UPI UTR / Ref: ${o.utr}`, { gap: 14 });
+  if (o.trackingId) draw(`India Post Tracking: ${o.trackingId}`, { gap: 14 });
+  if (o.deliveryCode) {
+    y -= 4;
+    draw(`6-DIGIT DELIVERY VERIFICATION CODE: ${o.deliveryCode}`, { size: 12, bold: true, gap: 18 });
+  }
+  hr();
+  draw("DELIVER TO:", { size: 11, bold: true, gap: 15 });
+  draw(`${o.customer?.name || ""} - ${o.customer?.phone || ""}${o.customer?.email ? ` - ${o.customer.email}` : ""}`, { gap: 14 });
+  for (const ln of wrapPdfLines(`${destination} - ${o.customer?.pin || ""}`, 78)) draw(ln, { gap: 13 });
+  if (o.customer?.notes) {
+    for (const ln of wrapPdfLines(`Customer Note: ${o.customer.notes}`, 78)) draw(ln, { gap: 13 });
+  }
+  hr();
+  draw("ITEMS:", { size: 11, bold: true, gap: 15 });
+  (o.items || []).forEach((item, idx) => {
+    const opts = optionsText(item.options || { Colour: item.color });
+    const lineTotal = (item.price || 0) * (item.qty || 1);
+    const label = `${idx + 1}. ${item.name}${opts ? ` (${opts})` : ""} x ${item.qty}  -  Rs. ${lineTotal}`;
+    for (const ln of wrapPdfLines(label, 78)) draw(ln, { gap: 14 });
+    if (item.note) {
+      for (const ln of wrapPdfLines(`   Note: ${item.note}`, 74)) draw(ln, { size: 9, gap: 12 });
+    }
+  });
+  hr();
+  draw(`Subtotal: Rs. ${subtotal}`, { gap: 14 });
+  draw(`Delivery: ${o.delivery ? `Rs. ${o.delivery}` : "Free"}`, { gap: 15 });
+  draw(`GRAND TOTAL: Rs. ${o.total}`, { size: 13, bold: true, gap: 20 });
+  hr();
+  draw("Thank you for supporting handmade crochet in India - YARNICORN", { size: 9, gap: 12 });
+
+  const stream = ops.join("\n");
+  const objs = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\nendobj\n",
+    "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n",
+    `6 0 obj\n<< /Length ${stream.length} >>\nstream\n${stream}\nendstream\nendobj\n`,
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const obj of objs) {
+    offsets.push(pdf.length);
+    pdf += obj;
+  }
+  const xrefPos = pdf.length;
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i < offsets.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
+  return new Blob([pdf], { type: "application/pdf" });
+}
+function downloadOrderBillPdf(o) {
+  const blob = buildOrderBillPdfBlob(o);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `YARNICORN-Bill-${o.orderNo}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+async function shareOrderBillPdf(o) {
+  const blob = buildOrderBillPdfBlob(o);
+  const file = new File([blob], `YARNICORN-Bill-${o.orderNo}.pdf`, { type: "application/pdf" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({
+        files: [file],
+        title: `YARNICORN Bill ${o.orderNo}`,
+        text: `Order ${o.orderNo} — Delivery Code: ${o.deliveryCode || ""}`,
+      });
+      return true;
+    } catch { /* user cancelled or unsupported */ }
+  }
+  downloadOrderBillPdf(o);
+  return false;
+}
+function printOrderBillHtml(o) {
+  const w = window.open("", "_blank", "width=760,height=900");
+  if (!w) { downloadOrderBillPdf(o); return; }
+  const destination = [o.customer?.address, o.customer?.locality, o.customer?.district, o.customer?.state].filter(Boolean).join(", ");
+  const methodLabel = o.paymentMethod === "cod" ? "Cash on Delivery" : o.paymentMethod === "upi_on_delivery" ? "UPI on Delivery" : o.paymentMethod === "upi_scanner" ? "UPI QR Scanner" : "Razorpay";
+  const subtotal = o.subtotal ?? Math.max(0, (o.total || 0) - (o.delivery || 0));
+  w.document.write(`<!doctype html><html><head><title>YARNICORN Bill ${esc(o.orderNo)}</title><style>body{font-family:Arial,sans-serif;padding:28px;color:#333;max-width:720px;margin:0 auto}h1{margin:0 0 4px;color:#a64d69}.meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;border-bottom:2px dashed #eab7c5;padding-bottom:12px;margin-bottom:14px}.box{border:1px dashed #ccc;border-radius:10px;padding:12px;margin-bottom:14px}.code-box{background:#fff4f7;border:2px dashed #a64d69;border-radius:10px;padding:12px;text-align:center;margin-bottom:14px}.code-val{font-size:24px;font-weight:800;letter-spacing:5px;color:#a64d69}table{width:100%;border-collapse:collapse;margin-bottom:14px}th,td{border:1px solid #ddd;padding:8px;text-align:left}th{background:#faf5f7}.totals{text-align:right;font-size:15px;line-height:1.7}@media print{button{display:none}}</style></head><body><h1>✿ YARNICORN — Order Bill</h1><div class="meta"><div><strong>Order No:</strong> ${esc(o.orderNo)}<br><strong>Date:</strong> ${esc(new Date(o.createdAt || Date.now()).toLocaleString("en-IN"))}</div><div><strong>Payment:</strong> ${esc(methodLabel)} (${esc(o.paymentStatus)})<br><strong>Status:</strong> ${esc(o.orderStatus || "Order Placed")}${o.utr ? `<br><strong>UTR:</strong> ${esc(o.utr)}` : ""}${o.trackingId ? `<br><strong>India Post Tracking:</strong> ${esc(o.trackingId)}` : ""}</div></div>${o.deliveryCode ? `<div class="code-box"><div><strong>6-DIGIT DELIVERY VERIFICATION CODE</strong></div><div class="code-val">${esc(o.deliveryCode)}</div></div>` : ""}<div class="box"><strong>Deliver To:</strong><br>${esc(o.customer?.name)} · ${esc(o.customer?.phone)}${o.customer?.email ? ` · ${esc(o.customer.email)}` : ""}<br>${esc(destination)} - ${esc(o.customer?.pin)}${o.customer?.notes ? `<br><em>Customer Note: ${esc(o.customer.notes)}</em>` : ""}</div><table><thead><tr><th>Item</th><th>Options</th><th>Qty</th><th>Unit Price</th><th>Amount</th></tr></thead><tbody>${(o.items || []).map((i) => `<tr><td>${esc(i.name)}${i.note ? `<br><small>Note: ${esc(i.note)}</small>` : ""}</td><td>${esc(optionsText(i.options || { Colour: i.color }) || "—")}</td><td>${i.qty}</td><td>${inr(i.price || 0)}</td><td>${inr((i.price || 0) * i.qty)}</td></tr>`).join("")}</tbody></table><div class="totals"><div>Subtotal: ${inr(subtotal)}</div><div>Delivery: ${o.delivery ? inr(o.delivery) : "Free"}</div><div style="font-size:18px;font-weight:800;color:#a64d69">Grand Total: ${inr(o.total)}</div></div><p style="margin-top:20px;font-size:12px;color:#777;text-align:center">Thank you for supporting handmade crochet in India · YARNICORN</p><button id="printBtn" type="button" style="padding:10px 20px;font-size:15px;cursor:pointer">Print / Save PDF</button></body></html>`);
+  w.document.close();
+  w.document.getElementById("printBtn")?.addEventListener("click", () => w.print());
 }
 function renderDone(body, title) {
   const o = S.order; if (!o) { S.view = "cart"; renderDrawer(); return; }
@@ -768,13 +907,40 @@ function renderDone(body, title) {
   </div>` : "";
   const waConfirmBox = `<div class="wa-confirm-box">
     <strong>Confirm Your Order on WhatsApp</strong>
-    <p class="hint" style="margin:.25rem 0 .6rem">Tap below to send your order details${!paid && o.paymentMethod === "upi_scanner" ? " &amp; payment screenshot" : ""} to YARNICORN on WhatsApp.</p>
-    <a class="btn wa" style="width:100%" href="${esc(wa)}" target="_blank" rel="noopener"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2C6.51 2 2.04 6.47 2.04 12c0 1.77.46 3.5 1.34 5.02L2 22l5.12-1.34A9.96 9.96 0 0 0 12.04 22c5.52 0 10-4.48 10-10S17.56 2 12.04 2zm0 18.18c-1.56 0-3.09-.42-4.43-1.22l-.32-.19-3.04.8.81-2.96-.21-.33A8.16 8.16 0 0 1 3.86 12c0-4.51 3.67-8.18 8.18-8.18 4.51 0 8.18 3.67 8.18 8.18 0 4.51-3.67 8.18-8.18 8.18zm4.49-6.13c-.25-.12-1.45-.72-1.68-.8-.22-.08-.39-.12-.55.12-.16.25-.63.8-.78.96-.14.17-.29.19-.53.06-.25-.12-1.04-.38-1.98-1.22-.73-.65-1.22-1.46-1.37-1.71-.14-.25-.02-.38.11-.5.11-.11.25-.29.37-.43.12-.14.17-.25.25-.41.08-.17.04-.31-.02-.43-.06-.12-.55-1.33-.76-1.82-.2-.48-.4-.41-.55-.42h-.47c-.16 0-.43.06-.65.31-.22.25-.86.84-.86 2.04s.88 2.37 1 2.53c.12.17 1.73 2.64 4.19 3.7.59.25 1.04.4 1.4.51.59.19 1.12.16 1.54.1.47-.07 1.45-.59 1.65-1.16.2-.57.2-1.06.14-1.16-.06-.1-.22-.16-.47-.29z"/></svg> Confirm Order on WhatsApp</a>
+    <p class="hint" style="margin:.25rem 0 .6rem">Download your Bill PDF and send your order details${!paid && o.paymentMethod === "upi_scanner" ? " &amp; payment screenshot" : ""} to YARNICORN on WhatsApp.</p>
+    <div class="stack">
+      <a class="btn wa" style="width:100%" href="${esc(wa)}" target="_blank" rel="noopener"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2C6.51 2 2.04 6.47 2.04 12c0 1.77.46 3.5 1.34 5.02L2 22l5.12-1.34A9.96 9.96 0 0 0 12.04 22c5.52 0 10-4.48 10-10S17.56 2 12.04 2zm0 18.18c-1.56 0-3.09-.42-4.43-1.22l-.32-.19-3.04.8.81-2.96-.21-.33A8.16 8.16 0 0 1 3.86 12c0-4.51 3.67-8.18 8.18-8.18 4.51 0 8.18 3.67 8.18 8.18 0 4.51-3.67 8.18-8.18 8.18zm4.49-6.13c-.25-.12-1.45-.72-1.68-.8-.22-.08-.39-.12-.55.12-.16.25-.63.8-.78.96-.14.17-.29.19-.53.06-.25-.12-1.04-.38-1.98-1.22-.73-.65-1.22-1.46-1.37-1.71-.14-.25-.02-.38.11-.5.11-.11.25-.29.37-.43.12-.14.17-.25.25-.41.08-.17.04-.31-.02-.43-.06-.12-.55-1.33-.76-1.82-.2-.48-.4-.41-.55-.42h-.47c-.16 0-.43.06-.65.31-.22.25-.86.84-.86 2.04s.88 2.37 1 2.53c.12.17 1.73 2.64 4.19 3.7.59.25 1.04.4 1.4.51.59.19 1.12.16 1.54.1.47-.07 1.45-.59 1.65-1.16.2-.57.2-1.06.14-1.16-.06-.1-.22-.16-.47-.29z"/></svg> Confirm Order on WhatsApp</a>
+      <div class="row">
+        <button type="button" class="btn ghost small" style="flex:1" id="downloadBillPdfBtn">📄 Download Bill PDF</button>
+        <button type="button" class="btn ghost small" style="flex:1" id="shareBillPdfBtn">📤 Share PDF</button>
+        <button type="button" class="btn ghost small" style="flex:1" id="printBillBtn">🖨️ Print</button>
+      </div>
+    </div>
   </div>`;
   body.innerHTML = `<div class="done"><div class="big-emoji">${paid ? "🎉" : "🧶"}</div><h3>Order ${esc(o.orderNo)}</h3><p>Thank you for supporting handmade! Your order is being prepared with love.</p></div>${S.msg ? `<div class="msg">${esc(S.msg)}</div>` : ""}${codeBox}${pay}${waConfirmBox}<div class="box">${o.items.map((i) => `<div class="row" style="justify-content:space-between"><span>${esc(i.emoji)} ${esc(i.name)} (${esc(optionsText(i.options || { Colour: i.color }))}) × ${i.qty}</span><span>${inr(i.price * i.qty)}</span></div>`).join("")}<div class="sum"><div><span>Delivery</span><span>${o.delivery ? inr(o.delivery) : "Free"}</span></div><div class="total"><span>Total</span><span>${inr(o.total)}</span></div></div></div><div class="box"><strong>Delivering to</strong><br>${esc(o.customer.name)}, ${esc(o.customer.phone)}<br>${esc(destination)} - ${esc(o.customer.pin)}</div><p>Method: <strong>${esc(methodLabel)}</strong> · Payment: <span class="pill ${esc(o.paymentStatus)}">${esc(o.paymentStatus)}</span></p><div class="stack" style="margin-top:.8rem"><button type="button" class="btn ghost" data-d="close">Continue shopping</button></div>`;
 }
 
 $("#drawerBody").addEventListener("click", async (e) => {
+  if (e.target.id === "downloadBillPdfBtn" && S.order) {
+    downloadOrderBillPdf(S.order);
+    toast("Bill PDF downloaded! Attach it in WhatsApp.");
+    return;
+  }
+  if (e.target.id === "shareBillPdfBtn" && S.order) {
+    const shared = await shareOrderBillPdf(S.order);
+    if (!shared) toast("Bill PDF downloaded! Attach it in WhatsApp.");
+    return;
+  }
+  if (e.target.id === "printBillBtn" && S.order) {
+    printOrderBillHtml(S.order);
+    return;
+  }
+  const orderPdfBtn = e.target.closest("[data-order-pdf]");
+  if (orderPdfBtn) {
+    const ord = S.myOrders.find((x) => x.orderNo === orderPdfBtn.dataset.orderPdf);
+    if (ord) { downloadOrderBillPdf(ord); toast("Bill PDF downloaded!"); }
+    return;
+  }
   if (e.target.id === "saveUtrBtn" && S.order) {
     const utr = String($("#utrInput")?.value || "").trim();
     if (!utr) { toast("Enter your UPI Transaction / UTR ID"); return; }
