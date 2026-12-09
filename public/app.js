@@ -231,7 +231,7 @@ function renderNav() {
     const name = typeof c === "string" ? c : c.name;
     return `<a href="#shop" data-nav-cat="${esc(slug)}">${esc(name)}</a>`;
   }).join("");
-  $("#nav").innerHTML = `${links}<a href="#about">About Us</a><a href="#contact">Contact</a><a href="#track">Track Order</a><button type="button" class="nav-wishlist" id="navWishlist">♡ Wishlist <span class="count" id="mobileWishlistCount" aria-live="polite">${S.wishlist.length}</span></button>`;
+  $("#nav").innerHTML = `${links}<a href="#about">About Us</a><a href="#contact">Contact</a><a href="#track">Track Order</a><button type="button" class="nav-wishlist" id="navWishlist">♡ Wishlist <span class="count" id="mobileWishlistCount" aria-live="polite">${S.wishlist.length}</span></button><button type="button" class="nav-wishlist" id="navAccount">👤 My Account / Orders</button>`;
   if ($("#footerCategories")) $("#footerCategories").innerHTML = links;
 }
 
@@ -424,6 +424,7 @@ $("#collectionBlocks").addEventListener("click", (e) => {
 });
 document.addEventListener("click", (e) => {
   if (e.target.closest("#navWishlist")) { openDrawer("wishlist"); $("#nav").classList.remove("open"); $("#menuBtn").setAttribute("aria-expanded", "false"); return; }
+  if (e.target.closest("#navAccount")) { $("#nav").classList.remove("open"); $("#menuBtn").setAttribute("aria-expanded", "false"); openAuthDialog(); return; }
   const a = e.target.closest("[data-nav-cat]");
   if (a) { filterCategory(a.dataset.navCat); $("#nav").classList.remove("open"); $("#menuBtn").setAttribute("aria-expanded", "false"); }
 });
