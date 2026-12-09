@@ -442,7 +442,17 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("#navWishlist")) { openDrawer("wishlist"); $("#nav").classList.remove("open"); $("#menuBtn").setAttribute("aria-expanded", "false"); return; }
   if (e.target.closest("#navAccount")) { $("#nav").classList.remove("open"); $("#menuBtn").setAttribute("aria-expanded", "false"); openAuthDialog(); return; }
   const a = e.target.closest("[data-nav-cat]");
-  if (a) { filterCategory(a.dataset.navCat); $("#nav").classList.remove("open"); $("#menuBtn").setAttribute("aria-expanded", "false"); }
+  if (a) { filterCategory(a.dataset.navCat); $("#nav").classList.remove("open"); $("#menuBtn").setAttribute("aria-expanded", "false"); return; }
+  if ($("#nav").classList.contains("open") && (!e.target.closest("#nav, #menuBtn") || e.target.closest("#nav a"))) {
+    $("#nav").classList.remove("open");
+    $("#menuBtn").setAttribute("aria-expanded", "false");
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("#nav").classList.contains("open")) {
+    $("#nav").classList.remove("open");
+    $("#menuBtn").setAttribute("aria-expanded", "false");
+  }
 });
 
 /* ---------- Search ---------- */
