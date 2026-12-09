@@ -279,13 +279,14 @@ function card(p, scope = "card") {
   const offPct = orig > sell ? Math.round(((orig - sell) / orig) * 100) : 0;
   const saved = S.wishlist.includes(p.id);
 
-  return `<article class="card" data-id="${esc(p.id)}" data-scope="${esc(scope)}">
+  return `<article class="card" data-id="${esc(p.id)}" data-scope="${esc(scope)}" data-img-idx="0">
     <div class="thumb-wrap">
       <button type="button" class="thumb quick-trigger" data-act="quick" aria-label="Quick view ${esc(p.name)}">
         ${images.length ? `<img class="photo-cover" src="${esc(images[0])}" alt="${esc(p.name)}" loading="lazy">${images[1] ? `<img class="photo-second" src="${esc(images[1])}" alt="" loading="lazy">` : ""}` : esc(p.emoji)}
         ${p.tag ? `<span class="tag">${esc(p.tag)}</span>` : ""}
         ${offPct > 0 ? `<span class="discount-badge">${offPct}% OFF</span>` : ""}
       </button>
+      ${images.length > 1 ? `<button type="button" class="slide-btn prev" data-act="slide-prev" aria-label="Previous photo">‹</button><button type="button" class="slide-btn next" data-act="slide-next" aria-label="Next photo">›</button><span class="slide-count" aria-hidden="true">1/${images.length}</span>` : ""}
       <button type="button" class="wishlist-toggle${saved ? " saved" : ""}" data-act="wish" aria-label="${saved ? "Remove from" : "Add to"} wishlist" aria-pressed="${saved}">${saved ? "♥" : "♡"}</button>
     </div>
     <div class="card-body">
@@ -381,11 +382,26 @@ $("#chips").addEventListener("click", (e) => {
   const b = e.target.closest("[data-cat]"); if (!b) return;
   S.cat = b.dataset.cat; S.collection = ""; renderChips(); renderGrid();
 });
+function slideCardImage(cardEl, p, delta) {
+  const images = p.images?.length ? p.images : (p.image ? [p.image] : []);
+  if (images.length < 2) return;
+  const cur = Number(cardEl.dataset.imgIdx || 0);
+  const next = (cur + delta + images.length) % images.length;
+  cardEl.dataset.imgIdx = String(next);
+  const img = cardEl.querySelector(".photo-cover");
+  if (img) img.src = images[next];
+  const sec = cardEl.querySelector(".photo-second");
+  if (sec) sec.src = images[(next + 1) % images.length];
+  const count = cardEl.querySelector(".slide-count");
+  if (count) count.textContent = `${next + 1}/${images.length}`;
+}
 $("#grid").addEventListener("click", (e) => {
   if (e.target.id === "retry") { load(); return; }
   const b = e.target.closest("[data-act]"); const c = e.target.closest(".card");
   if (!b || !c || b.tagName === "SELECT") return;
   const p = pById(c.dataset.id); if (!p) return;
+  if (b.dataset.act === "slide-prev") { slideCardImage(c, p, -1); return; }
+  if (b.dataset.act === "slide-next") { slideCardImage(c, p, 1); return; }
   const sel = selectionFor(p); const avail = p.stock - inCart(p.id);
   if (b.dataset.act === "wish") { toggleWishlist(p.id); return; }
   if (b.dataset.act === "minus") { sel.qty = Math.max(1, sel.qty - 1); $("span", c.querySelector(".qty")).textContent = sel.qty; }
@@ -519,7 +535,7 @@ function getYouMayAlsoLove(product) {
 }
 function renderQuickGallery(p, images, active) {
   if (!images.length) return `<div class="quick-emoji">${esc(p.emoji)}</div>`;
-  return `<div class="quick-zoom-wrap${S.galleryZoomed ? " zoomed" : ""}" id="quickZoomWrap" title="Click to zoom"><img class="quick-main-image" id="quickMainImage" src="${esc(images[active])}" alt="${esc(p.name)} photo ${active + 1}"></div><div class="quick-thumbs" aria-label="Product photos">${images.map((src, i) => `<button type="button" class="quick-thumb${i === active ? " on" : ""}" data-gallery="${i}" aria-label="Show photo ${i + 1}" aria-pressed="${i === active}"><img src="${esc(src)}" alt="" loading="lazy"></button>`).join("")}</div>`;
+  return `<div class="quick-zoom-wrap${S.galleryZoomed ? " zoomed" : ""}" id="quickZoomWrap" title="Click to zoom"><img class="quick-main-image" id="quickMainImage" src="${esc(images[active])}" alt="${esc(p.name)} photo ${active + 1}">${images.length > 1 ? `<button type="button" class="slide-btn prev" data-qslide="-1" aria-label="Previous photo">‹</button><button type="button" class="slide-btn next" data-qslide="1" aria-label="Next photo">›</button><span class="slide-count" aria-hidden="true">${active + 1}/${images.length}</span>` : ""}</div><div class="quick-thumbs" aria-label="Product photos">${images.map((src, i) => `<button type="button" class="quick-thumb${i === active ? " on" : ""}" data-gallery="${i}" aria-label="Show photo ${i + 1}" aria-pressed="${i === active}"><img src="${esc(src)}" alt="" loading="lazy"></button>`).join("")}</div>`;
 }
 function renderQuickRecommendations(product) {
   const container = $("#quickRecs"); if (!container || !product) return;
@@ -548,6 +564,16 @@ $("#quickBody").addEventListener("mousemove", (e) => {
   img.style.transformOrigin = `${((e.clientX - r.left) / r.width) * 100}% ${((e.clientY - r.top) / r.height) * 100}%`;
 });
 $("#quickBody").addEventListener("click", (e) => {
+  const qslide = e.target.closest("[data-qslide]");
+  if (qslide) {
+    const p = pById(S.quickId); if (!p) return;
+    const images = p.images?.length ? p.images : (p.image ? [p.image] : []);
+    if (images.length < 2) return;
+    S.galleryIndex = (S.galleryIndex + Number(qslide.dataset.qslide) + images.length) % images.length;
+    S.galleryZoomed = false;
+    $("#quickGallery").innerHTML = renderQuickGallery(p, images, S.galleryIndex);
+    return;
+  }
   const zoomWrap = e.target.closest("#quickZoomWrap");
   if (zoomWrap) { S.galleryZoomed = !S.galleryZoomed; zoomWrap.classList.toggle("zoomed", S.galleryZoomed); return; }
   const thumb = e.target.closest("[data-gallery]");
@@ -587,6 +613,8 @@ $("#quickBody").addEventListener("click", (e) => {
   if (recCard) {
     const act = e.target.closest("[data-act]"), rp = pById(recCard.dataset.id);
     if (!rp || !act) return;
+    if (act.dataset.act === "slide-prev") { slideCardImage(recCard, rp, -1); return; }
+    if (act.dataset.act === "slide-next") { slideCardImage(recCard, rp, 1); return; }
     const sel = selectionFor(rp, `rec-${rp.id}`);
     if (act.dataset.act === "wish") toggleWishlist(rp.id);
     else if (act.dataset.act === "add" && addToCart(rp, sel)) toast("Added to cart 🧶");
@@ -594,6 +622,22 @@ $("#quickBody").addEventListener("click", (e) => {
     else if (act.dataset.act === "quick") openQuickView(rp);
   }
 });
+let touchStartX = 0;
+$("#quickBody").addEventListener("touchstart", (e) => {
+  if (e.target.closest("#quickZoomWrap")) touchStartX = e.changedTouches[0].clientX;
+}, { passive: true });
+$("#quickBody").addEventListener("touchend", (e) => {
+  if (!e.target.closest("#quickZoomWrap") || !touchStartX) return;
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  touchStartX = 0;
+  if (Math.abs(dx) < 36) return;
+  const p = pById(S.quickId); if (!p) return;
+  const images = p.images?.length ? p.images : (p.image ? [p.image] : []);
+  if (images.length < 2) return;
+  S.galleryIndex = (S.galleryIndex + (dx < 0 ? 1 : -1) + images.length) % images.length;
+  S.galleryZoomed = false;
+  $("#quickGallery").innerHTML = renderQuickGallery(p, images, S.galleryIndex);
+}, { passive: true });
 $("#quickBody").addEventListener("change", (e) => {
   if (!e.target.matches("[data-option-group]") || e.target.closest("#quickRecs")) return;
   const p = pById(S.quickId), sel = p && selectionFor(p); if (!p || !sel) return;
