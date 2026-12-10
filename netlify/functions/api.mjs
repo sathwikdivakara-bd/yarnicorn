@@ -2,8 +2,18 @@ import crypto from "node:crypto";
 import {
   isEmailConfigured as defaultIsEmailConfigured,
   renderOrderConfirmationEmail,
+  renderOtpEmail,
   sendTransactionalEmail,
 } from "../../lib/email-service.mjs";
+import {
+  OTP_TTL_SECONDS,
+  createOtpChallenge,
+  generateOtp,
+  hashCart,
+  isValidEmail,
+  normalizeEmail,
+  verifyOtpChallenge,
+} from "../../lib/otp.mjs";
 
 export const config = { path: "/api/*" };
 
@@ -159,26 +169,39 @@ function verifyPassword(password, stored) {
 }
 function makeCustomerToken(user) {
   if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  const email = normalizeEmail(user.email);
   const payload = Buffer.from(JSON.stringify({
     type: "customer",
-    phone: user.phone,
-    email: user.email,
-    name: user.name,
+    role: "customer",
+    phone: user.phone || "",
+    email,
+    name: user.name || (email ? email.split("@")[0] : ""),
     exp: Date.now() + 30 * 24 * 3600 * 1000,
   })).toString("base64url");
   return `${payload}.${sign(payload)}`;
 }
+function extractCustomerToken(req) {
+  const auth = req.headers.get("authorization") || "";
+  if (/^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, "").trim();
+  return req.headers.get("x-customer-token") || "";
+}
 function requireCustomer(req) {
   if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
-  const token = req.headers.get("x-customer-token") || "";
+  const token = extractCustomerToken(req);
   const [payload, sig] = token.split(".");
   if (!payload || !sig || !safeEq(sig, sign(payload))) bad(401, "Please log in to continue");
   let data;
   try { data = JSON.parse(Buffer.from(payload, "base64url").toString()); } catch { bad(401, "Please log in to continue"); }
-  if (data.type !== "customer" || !data.phone || !data.exp || data.exp < Date.now()) {
+  const isCustomer = data.type === "customer" || data.role === "customer";
+  if (!isCustomer || (!data.phone && !data.email) || !data.exp || data.exp < Date.now()) {
     bad(401, "Session expired. Please log in again");
   }
-  return { name: data.name, phone: data.phone, email: data.email };
+  return {
+    name: data.name || "",
+    phone: data.phone || "",
+    email: normalizeEmail(data.email || ""),
+    role: "customer",
+  };
 }
 
 /* ---------- data ---------- */
@@ -559,12 +582,56 @@ async function customerResetPassword(req, s) {
   return J({ ok: true, token: makeCustomerToken(pubUser), user: pubUser });
 }
 
+async function customerRequestOtp(req, s, { sendEmail }) {
+  const b = await readBody(req, 2000);
+  const email = normalizeEmail(b.email);
+  if (!isValidEmail(email)) bad(400, "Enter a valid email address");
+  await rateLimit(s, req, "otp_login", 3, 10 * 60 * 1000, email);
+  const otp = generateOtp();
+  const challengeToken = createOtpChallenge({
+    email,
+    purpose: "login",
+    otp,
+    ttlSeconds: OTP_TTL_SECONDS,
+  });
+  await sendEmail({
+    to: email,
+    ...renderOtpEmail({ otp, purpose: "login", expiresMinutes: Math.round(OTP_TTL_SECONDS / 60) }),
+  });
+  return J({ ok: true, challengeToken, expiresIn: OTP_TTL_SECONDS });
+}
+
+async function customerVerifyOtp(req, s) {
+  const b = await readBody(req, 4000);
+  const email = normalizeEmail(b.email);
+  if (!isValidEmail(email)) bad(400, "Enter a valid email address");
+  const check = verifyOtpChallenge({
+    token: b.challengeToken,
+    email,
+    purpose: "login",
+    otp: b.otp,
+  });
+  if (!check.ok) bad(check.status, check.error);
+
+  const emailMap = await s.get(`customer_email:${shaHex(email)}`, { type: "json" });
+  const stored = emailMap?.phone ? await s.get(`customer:${emailMap.phone}`, { type: "json" }) : null;
+  const pubUser = {
+    name: stored?.name || email.split("@")[0],
+    phone: stored?.phone || "",
+    email,
+    role: "customer",
+    savedAddress: stored?.savedAddress || emailMap?.savedAddress || null,
+  };
+  const customerToken = makeCustomerToken(pubUser);
+  return J({ ok: true, token: customerToken, customerToken, user: pubUser });
+}
+
 async function customerDeleteAccount(req, s) {
   const user = requireCustomer(req);
-  await Promise.all([
-    s.delete(`customer:${user.phone}`),
-    s.delete(`customer_email:${shaHex(String(user.email || "").toLowerCase())}`),
-  ]);
+  const ops = [];
+  if (user.phone) ops.push(s.delete(`customer:${user.phone}`));
+  if (user.email) ops.push(s.delete(`customer_email:${shaHex(normalizeEmail(user.email))}`));
+  await Promise.all(ops);
   return J({ deleted: true });
 }
 
@@ -598,7 +665,10 @@ async function customerOrders(req, s) {
   const { blobs } = await s.list({ prefix: "order:" });
   const all = (await Promise.all(blobs.map((x) => s.get(x.key, { type: "json" })))).filter(Boolean);
   const mine = all
-    .filter((o) => o.customerPhone === user.phone || o.customer?.phone === user.phone)
+    .filter((o) => (
+      (user.phone && (o.customerPhone === user.phone || o.customer?.phone === user.phone))
+      || (user.email && normalizeEmail(o.customerEmail || o.customer?.email) === user.email)
+    ))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map(pubTrackedOrder);
   return J({ orders: mine });
@@ -614,7 +684,9 @@ async function submitOrderUtr(req, s) {
 
   const updated = await withLock(`order:${orderNo}`, async () => {
     const order = await getOrder(s, orderNo);
-    if (!order || (order.customerPhone !== user.phone && order.customer?.phone !== user.phone)) {
+    const ownsByPhone = user.phone && (order?.customerPhone === user.phone || order?.customer?.phone === user.phone);
+    const ownsByEmail = user.email && normalizeEmail(order?.customerEmail || order?.customer?.email) === user.email;
+    if (!order || (!ownsByPhone && !ownsByEmail)) {
       bad(404, "Order not found");
     }
     order.utr = utr;
@@ -661,44 +733,7 @@ async function searchProducts(url, s) {
   return J({ products: matched.slice(0, limit), count: matched.length, query: q, suggestions });
 }
 
-async function placeOrder(req, s, { sendEmail, emailConfigured }) {
-  const authUser = requireCustomer(req);
-  const b = await readBody(req);
-  const c = b.customer || {};
-  let phone = String(c.phone || authUser.phone || "").replace(/\D/g, "");
-  if (phone.length === 12 && phone.startsWith("91")) phone = phone.slice(2);
-  const customer = {
-    name: clean(c.name || authUser.name, 80), phone,
-    email: clean(c.email || authUser.email, 120).toLowerCase(),
-    address: clean(c.address, 300),
-    pin: String(c.pin || "").replace(/\D/g, ""),
-    locality: clean(c.locality, 100), district: clean(c.district, 100), state: clean(c.state, 100),
-    notes: clean(c.notes, 300),
-  };
-  if (customer.name.length < 2) bad(400, "Please enter your name");
-  if (!/^[6-9]\d{9}$/.test(customer.phone)) bad(400, "Enter a valid 10-digit phone number");
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(customer.email)) bad(400, "Enter a valid email address");
-  if (customer.address.length < 10) bad(400, "Please enter your full address");
-  if (!/^[1-9]\d{5}$/.test(customer.pin)) bad(400, "Enter a valid 6-digit PIN code");
-
-  const idempotencyKey = clean(b.idempotencyKey, 120);
-  if (idempotencyKey.length >= 8) {
-    const idemRecord = await s.get(`idem:${shaHex(idempotencyKey)}`, { type: "json" });
-    if (idemRecord?.orderNo) {
-      const existingOrder = await getOrder(s, idemRecord.orderNo);
-      if (existingOrder) {
-        return J({
-          order: pubOrder(existingOrder),
-          razorpay: existingOrder.razorpayOrderId && existingOrder.paymentStatus !== "Paid"
-            ? { keyId: env("RAZORPAY_KEY_ID"), orderId: existingOrder.razorpayOrderId, amount: existingOrder.total * 100 }
-            : null,
-          deduplicated: true,
-        }, 200);
-      }
-    }
-  }
-
-  const settings = await getSettings(s);
+function resolvePaymentMethod(b, settings) {
   const defaultMethod = rzpOn() && settings.paymentMethods.razorpay
     ? "razorpay"
     : settings.paymentMethods.upiScanner !== false
@@ -720,7 +755,10 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
   if (requestedMethod === "upi_on_delivery" && !settings.paymentMethods.upiOnDelivery) {
     bad(400, "UPI on Delivery is currently unavailable.");
   }
+  return requestedMethod;
+}
 
+async function priceCart(s, b, settings) {
   if (!Array.isArray(b.items) || !b.items.length || b.items.length > 30) bad(400, "Your cart is empty");
   const products = await getProducts(s);
   const lines = new Map();
@@ -764,6 +802,109 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
   const giftWrapCharge = giftWrap ? 49 : 0;
   const giftNote = giftWrap ? clean(b.giftNote, 200) : "";
   const delivery = settings.freeThreshold > 0 && subtotal >= settings.freeThreshold ? 0 : settings.deliveryCharge;
+  return {
+    items,
+    subtotal,
+    discountTotal,
+    giftWrap,
+    giftWrapCharge,
+    giftNote,
+    delivery,
+    total: subtotal + giftWrapCharge + delivery,
+  };
+}
+
+async function requestOrderOtp(req, s, { sendEmail }) {
+  const authUser = requireCustomer(req);
+  const email = normalizeEmail(authUser.email);
+  if (!isValidEmail(email)) bad(401, "Verified customer email is required");
+  await rateLimit(s, req, "otp_order", 5, 10 * 60 * 1000, email);
+
+  const b = await readBody(req);
+  const settings = await getSettings(s);
+  const requestedMethod = resolvePaymentMethod(b, settings);
+  const priced = await priceCart(s, b, settings);
+  const cartHash = hashCart(b.items, { paymentMethod: requestedMethod, giftWrap: priced.giftWrap });
+  const otp = generateOtp();
+  const orderChallengeToken = createOtpChallenge({
+    email,
+    purpose: "order",
+    otp,
+    ttlSeconds: OTP_TTL_SECONDS,
+    cartHash,
+  });
+
+  await sendEmail({
+    to: email,
+    ...renderOtpEmail({
+      otp,
+      purpose: "order",
+      total: priced.total,
+      expiresMinutes: Math.round(OTP_TTL_SECONDS / 60),
+    }),
+  });
+
+  return J({
+    ok: true,
+    orderChallengeToken,
+    expiresIn: OTP_TTL_SECONDS,
+    total: priced.total,
+  });
+}
+
+async function placeOrder(req, s, { sendEmail, emailConfigured }) {
+  const authUser = requireCustomer(req);
+  const verifiedEmail = normalizeEmail(authUser.email);
+  if (!isValidEmail(verifiedEmail)) bad(401, "Verified customer email is required");
+  const b = await readBody(req);
+  const c = b.customer || {};
+  let phone = String(c.phone || authUser.phone || "").replace(/\D/g, "");
+  if (phone.length === 12 && phone.startsWith("91")) phone = phone.slice(2);
+  const customer = {
+    name: clean(c.name || authUser.name, 80), phone,
+    email: verifiedEmail,
+    address: clean(c.address, 300),
+    pin: String(c.pin || "").replace(/\D/g, ""),
+    locality: clean(c.locality, 100), district: clean(c.district, 100), state: clean(c.state, 100),
+    notes: clean(c.notes, 300),
+  };
+  if (customer.name.length < 2) bad(400, "Please enter your name");
+  if (!/^[6-9]\d{9}$/.test(customer.phone)) bad(400, "Enter a valid 10-digit phone number");
+  if (!isValidEmail(customer.email)) bad(400, "Enter a valid email address");
+  if (customer.address.length < 10) bad(400, "Please enter your full address");
+  if (!/^[1-9]\d{5}$/.test(customer.pin)) bad(400, "Enter a valid 6-digit PIN code");
+
+  const idempotencyKey = clean(b.idempotencyKey, 120);
+  if (idempotencyKey.length >= 8) {
+    const idemRecord = await s.get(`idem:${shaHex(idempotencyKey)}`, { type: "json" });
+    if (idemRecord?.orderNo) {
+      const existingOrder = await getOrder(s, idemRecord.orderNo);
+      if (existingOrder) {
+        return J({
+          order: pubOrder(existingOrder),
+          razorpay: existingOrder.razorpayOrderId && existingOrder.paymentStatus !== "Paid"
+            ? { keyId: env("RAZORPAY_KEY_ID"), orderId: existingOrder.razorpayOrderId, amount: existingOrder.total * 100 }
+            : null,
+          deduplicated: true,
+        }, 200);
+      }
+    }
+  }
+
+  const settings = await getSettings(s);
+  const requestedMethod = resolvePaymentMethod(b, settings);
+  const cartHash = hashCart(b.items, { paymentMethod: requestedMethod, giftWrap: !!b.giftWrap });
+  const otpCheck = verifyOtpChallenge({
+    token: b.orderChallengeToken,
+    email: verifiedEmail,
+    purpose: "order",
+    otp: b.otp,
+    cartHash,
+  });
+  if (!otpCheck.ok) bad(otpCheck.status, otpCheck.error);
+
+  const priced = await priceCart(s, b, settings);
+  const { items, subtotal, discountTotal, giftWrap, giftWrapCharge, giftNote, delivery, total } = priced;
   const d = new Date();
   const orderNo = `YC-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
   const deliveryCode = String(crypto.randomInt(100000, 1000000));
@@ -772,7 +913,9 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
     orderNo,
     createdAt: d.toISOString(),
     updatedAt: d.toISOString(),
-    customerPhone: authUser.phone,
+    customerPhone: customer.phone,
+    customerEmail: verifiedEmail,
+    emailVerified: true,
     customer,
     items,
     subtotal,
@@ -781,7 +924,7 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
     giftWrapCharge,
     giftNote,
     delivery,
-    total: subtotal + giftWrapCharge + delivery,
+    total,
     paymentStatus: "Pending",
     orderStatus: isPayOnDelivery ? "Confirmed" : "Order Placed",
     razorpayOrderId: "",
@@ -815,19 +958,27 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
 
   await saveOrder(s, order);
   try {
-    const cust = await s.get(`customer:${authUser.phone}`, { type: "json" });
-    if (cust) {
-      cust.savedAddress = {
-        name: customer.name,
-        phone: customer.phone,
-        email: customer.email,
-        pin: customer.pin,
-        locality: customer.locality,
-        district: customer.district,
-        state: customer.state,
-        address: customer.address,
-      };
-      await s.setJSON(`customer:${authUser.phone}`, cust);
+    const savedAddress = {
+      name: customer.name,
+      phone: customer.phone,
+      email: customer.email,
+      pin: customer.pin,
+      locality: customer.locality,
+      district: customer.district,
+      state: customer.state,
+      address: customer.address,
+    };
+    if (authUser.phone) {
+      const cust = await s.get(`customer:${authUser.phone}`, { type: "json" });
+      if (cust) {
+        cust.savedAddress = savedAddress;
+        await s.setJSON(`customer:${authUser.phone}`, cust);
+      }
+    } else {
+      const emailKey = `customer_email:${shaHex(verifiedEmail)}`;
+      const emailRec = (await s.get(emailKey, { type: "json" })) || {};
+      emailRec.savedAddress = savedAddress;
+      await s.setJSON(emailKey, emailRec);
     }
   } catch { /* non-fatal */ }
   if (idempotencyKey.length >= 8) {
@@ -1370,20 +1521,27 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
       }
       if (path === "/pincode" && m === "GET") return await lookupPincode(req, url, await getRequestStore());
       if (path === "/image" && m === "GET") return await image(url, await getRequestStore());
+      if (path === "/auth/request-otp" && m === "POST") return await customerRequestOtp(req, await getRequestStore(), emailOpts);
+      if (path === "/auth/verify-otp" && m === "POST") return await customerVerifyOtp(req, await getRequestStore());
       if (path === "/auth/register" && m === "POST") return await customerRegister(req, await getRequestStore());
       if (path === "/auth/login" && m === "POST") return await customerLogin(req, await getRequestStore());
       if (path === "/auth/reset-password" && m === "POST") return await customerResetPassword(req, await getRequestStore());
       if (path === "/auth/me" && m === "GET") {
         const u = requireCustomer(req);
         const s = await getRequestStore();
-        const stored = await s.get(`customer:${u.phone}`, { type: "json" });
+        const stored = u.phone
+          ? await s.get(`customer:${u.phone}`, { type: "json" })
+          : await s.get(`customer_email:${shaHex(normalizeEmail(u.email))}`, { type: "json" });
         return J({ user: { ...u, savedAddress: stored?.savedAddress || null } });
       }
       if (path === "/auth/me" && m === "DELETE") return await customerDeleteAccount(req, await getRequestStore());
       if (path === "/reviews" && m === "GET") return await listReviews(await getRequestStore());
       if (path === "/reviews" && m === "POST") return await submitReview(req, await getRequestStore());
       if (path === "/my-orders" && m === "GET") return await customerOrders(req, await getRequestStore());
-      if (path === "/order" && m === "POST") return await placeOrder(req, await getRequestStore(), emailOpts);
+      if (path === "/orders/request-otp" && m === "POST") return await requestOrderOtp(req, await getRequestStore(), emailOpts);
+      if ((path === "/order" || path === "/orders" || path === "/razorpay/order") && m === "POST") {
+        return await placeOrder(req, await getRequestStore(), emailOpts);
+      }
       if (path === "/order/utr" && m === "POST") return await submitOrderUtr(req, await getRequestStore());
       if (path === "/verify" && m === "POST") return await verifyPayment(req, await getRequestStore(), emailOpts);
       if (path === "/track" && m === "GET") return await track(req, url, await getRequestStore());

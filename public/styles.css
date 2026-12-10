@@ -478,6 +478,8 @@ select, input, textarea {
 .otp-card { background: var(--baby-pink); border: 1.5px dashed var(--stitch); border-radius: 16px; padding: .85rem; margin-bottom: .9rem; }
 .otp-row { display: grid; grid-template-columns: 1fr auto; gap: .5rem; margin-top: .45rem; }
 .otp-verified-badge { display: inline-flex; align-items: center; gap: .35rem; background: var(--ok-bg); color: var(--ok); padding: .25rem .7rem; border-radius: 999px; font-weight: 800; font-size: .82rem; }
+.otp-code-input { text-align: center; font-size: 1.5rem; font-weight: 800; letter-spacing: .45em; padding: .7rem .8rem; }
+.otp-actions-row { display: flex; justify-content: space-between; align-items: center; gap: .6rem; flex-wrap: wrap; margin: .5rem 0 .8rem; font-size: .88rem; }
 .pay-methods { display: grid; gap: .55rem; margin: .8rem 0; }
 .pay-option { display: grid; grid-template-columns: auto 1fr; gap: .6rem; align-items: start; padding: .75rem .85rem; border: 1.5px solid var(--stitch); border-radius: 14px; background: var(--card); cursor: pointer; }
 .pay-option input { width: auto; margin-top: .2rem; }

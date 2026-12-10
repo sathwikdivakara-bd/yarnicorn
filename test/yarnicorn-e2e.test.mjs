@@ -69,6 +69,23 @@ async function registerCustomer(handler, { name = "Ananya Sharma", phone = "9876
   return regData.token;
 }
 
+async function getOrderOtp(handler, mailer, custToken, orderBody) {
+  const reqRes = await handler(new Request("https://shop.test/api/orders/request-otp", {
+    method: "POST",
+    headers: { "content-type": "application/json", Authorization: `Bearer ${custToken}` },
+    body: JSON.stringify({
+      items: orderBody.items,
+      paymentMethod: orderBody.paymentMethod,
+      giftWrap: !!orderBody.giftWrap,
+    }),
+  }));
+  assert.equal(reqRes.status, 200);
+  const { orderChallengeToken } = await reqRes.json();
+  const match = mailer.sent.at(-1)?.text?.match(/(\d{6})/);
+  assert.ok(match);
+  return { otp: match[1], orderChallengeToken };
+}
+
 test("Product search filters by keyword, category, and excludes inactive products", async () => {
   const restore = setupEnv();
   try {
@@ -123,10 +140,11 @@ test("COD & UPI on Delivery orders deduct inventory, prevent duplicates, and res
       paymentMethod: "cod",
       idempotencyKey: "idem_cod_001",
     };
+    const codOtp = await getOrderOtp(handler, mailer, custToken, orderBody);
     const codRes = await handler(new Request("https://shop.test/api/order", {
       method: "POST",
       headers: { "content-type": "application/json", "x-customer-token": custToken },
-      body: JSON.stringify(orderBody),
+      body: JSON.stringify({ ...orderBody, ...codOtp }),
     }));
     assert.equal(codRes.status, 201);
     const { order: codOrder } = await codRes.json();
@@ -140,7 +158,7 @@ test("COD & UPI on Delivery orders deduct inventory, prevent duplicates, and res
     const dupRes = await handler(new Request("https://shop.test/api/order", {
       method: "POST",
       headers: { "content-type": "application/json", "x-customer-token": custToken },
-      body: JSON.stringify(orderBody),
+      body: JSON.stringify({ ...orderBody, ...codOtp }),
     }));
     assert.equal(dupRes.status, 200);
     const dupData = await dupRes.json();
@@ -175,15 +193,17 @@ test("COD & UPI on Delivery orders deduct inventory, prevent duplicates, and res
     assert.equal(pRestored.products.find((p) => p.id === "p_sunflower").stock, 15);
 
     // UPI QR Scanner order + UTR submission + Admin India Post trackingId
+    const upiBody = {
+      customer,
+      items: [{ id: "p_keychain", qty: 1 }],
+      paymentMethod: "upi_scanner",
+      idempotencyKey: "idem_upi_002",
+    };
+    const upiOtp = await getOrderOtp(handler, mailer, custToken, upiBody);
     const upiRes = await handler(new Request("https://shop.test/api/order", {
       method: "POST",
       headers: { "content-type": "application/json", "x-customer-token": custToken },
-      body: JSON.stringify({
-        customer,
-        items: [{ id: "p_keychain", qty: 1 }],
-        paymentMethod: "upi_scanner",
-        idempotencyKey: "idem_upi_002",
-      }),
+      body: JSON.stringify({ ...upiBody, ...upiOtp }),
     }));
     assert.equal(upiRes.status, 201);
     const { order: upiOrder } = await upiRes.json();
@@ -233,17 +253,19 @@ test("Razorpay payment verification & webhook reject invalid signatures and proc
     const handler = createApiHandler(() => store, { sendEmail: mailer.sendEmail });
 
     const custToken = await registerCustomer(handler, { name: "Rohan Verma", phone: "9812345678", email: "rzp@example.com" });
+    const rzpBody = {
+      customer: {
+        name: "Rohan Verma", phone: "9812345678", email: "rzp@example.com",
+        address: "42 Park Street", pin: "700016", district: "Kolkata", state: "West Bengal",
+      },
+      items: [{ id: "p_crochet_bag", qty: 1 }],
+      paymentMethod: "razorpay",
+    };
+    const rzpOtp = await getOrderOtp(handler, mailer, custToken, rzpBody);
     const orderRes = await handler(new Request("https://shop.test/api/order", {
       method: "POST",
       headers: { "content-type": "application/json", "x-customer-token": custToken },
-      body: JSON.stringify({
-        customer: {
-          name: "Rohan Verma", phone: "9812345678", email: "rzp@example.com",
-          address: "42 Park Street", pin: "700016", district: "Kolkata", state: "West Bengal",
-        },
-        items: [{ id: "p_crochet_bag", qty: 1 }],
-        paymentMethod: "razorpay",
-      }),
+      body: JSON.stringify({ ...rzpBody, ...rzpOtp }),
     }));
     assert.equal(orderRes.status, 201);
     const { order, razorpay } = await orderRes.json();
@@ -334,7 +356,8 @@ test("Password rules, password reset, customer account delete, and admin order d
   const restore = setupEnv();
   try {
     const store = new MemoryStore();
-    const handler = createApiHandler(() => store);
+    const mailer = makeMailer();
+    const handler = createApiHandler(() => store, { sendEmail: mailer.sendEmail });
 
     // Weak password rejected
     const weakRes = await handler(new Request("https://shop.test/api/auth/register", {
@@ -348,17 +371,19 @@ test("Password rules, password reset, customer account delete, and admin order d
     const custToken = await registerCustomer(handler, { name: "Test User", phone: "9876543211", email: "pw@example.com" });
 
     // Place an order
+    const orderBody = {
+      customer: {
+        name: "Test User", phone: "9876543211", email: "pw@example.com",
+        address: "10 MG Road", pin: "560001", district: "Bengaluru", state: "Karnataka",
+      },
+      items: [{ id: "p_crochet_bag", qty: 1 }],
+      paymentMethod: "upi_scanner",
+    };
+    const orderOtp = await getOrderOtp(handler, mailer, custToken, orderBody);
     const orderRes = await handler(new Request("https://shop.test/api/order", {
       method: "POST",
       headers: { "content-type": "application/json", "x-customer-token": custToken },
-      body: JSON.stringify({
-        customer: {
-          name: "Test User", phone: "9876543211", email: "pw@example.com",
-          address: "10 MG Road", pin: "560001", district: "Bengaluru", state: "Karnataka",
-        },
-        items: [{ id: "p_crochet_bag", qty: 1 }],
-        paymentMethod: "upi_scanner",
-      }),
+      body: JSON.stringify({ ...orderBody, ...orderOtp }),
     }));
     assert.equal(orderRes.status, 201);
     const { order } = await orderRes.json();
@@ -418,23 +443,26 @@ test("Gift wrapping fee, saved address auto-fill, and customer reviews work", as
   const restore = setupEnv();
   try {
     const store = new MemoryStore();
-    const handler = createApiHandler(() => store);
+    const mailer = makeMailer();
+    const handler = createApiHandler(() => store, { sendEmail: mailer.sendEmail });
     const custToken = await registerCustomer(handler, { name: "Meera Nair", phone: "9876501234", email: "meera@example.com" });
 
     // Place order with gift wrap
+    const giftBody = {
+      customer: {
+        name: "Meera Nair", phone: "9876501234", email: "meera@example.com",
+        address: "22 Rose Lane", pin: "560001", locality: "MG Road", district: "Bengaluru", state: "Karnataka",
+      },
+      items: [{ id: "p_sunflower", qty: 1 }],
+      giftWrap: true,
+      giftNote: "Happy Birthday!",
+      paymentMethod: "upi_scanner",
+    };
+    const giftOtp = await getOrderOtp(handler, mailer, custToken, giftBody);
     const orderRes = await handler(new Request("https://shop.test/api/order", {
       method: "POST",
       headers: { "content-type": "application/json", "x-customer-token": custToken },
-      body: JSON.stringify({
-        customer: {
-          name: "Meera Nair", phone: "9876501234", email: "meera@example.com",
-          address: "22 Rose Lane", pin: "560001", locality: "MG Road", district: "Bengaluru", state: "Karnataka",
-        },
-        items: [{ id: "p_sunflower", qty: 1 }],
-        giftWrap: true,
-        giftNote: "Happy Birthday!",
-        paymentMethod: "upi_scanner",
-      }),
+      body: JSON.stringify({ ...giftBody, ...giftOtp }),
     }));
     assert.equal(orderRes.status, 201);
     const { order } = await orderRes.json();
