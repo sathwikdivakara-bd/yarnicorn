@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import {
   isEmailConfigured as defaultIsEmailConfigured,
+  renderOrderCancelledEmail,
   renderOrderConfirmationEmail,
   renderOtpEmail,
   sendTransactionalEmail,
@@ -508,6 +509,18 @@ async function trySendOrderConfirmation(order, sendEmail, emailConfigured) {
     const emailPayload = renderOrderConfirmationEmail({ order, appUrl: env("APP_URL") });
     await sendEmail({ to: order.customer.email, ...emailPayload });
     order.confirmationEmailSent = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function trySendOrderCancelled(order, sendEmail, emailConfigured) {
+  if (!emailConfigured || order.cancellationEmailSent || !order.customer?.email) return false;
+  try {
+    const emailPayload = renderOrderCancelledEmail({ order, appUrl: env("APP_URL") });
+    await sendEmail({ to: order.customer.email, ...emailPayload });
+    order.cancellationEmailSent = true;
     return true;
   } catch {
     return false;
@@ -1190,12 +1203,13 @@ async function adminOrders(s) {
   return J({ orders: orders.map((o) => ({ ...pubOrder(o), razorpayOrderId: o.razorpayOrderId || "", razorpayPaymentId: o.razorpayPaymentId || "" })) });
 }
 
-async function adminOrderUpdate(req, s) {
+async function adminOrderUpdate(req, s, { sendEmail, emailConfigured } = {}) {
   const b = await readBody(req);
   const orderNo = clean(b.orderNo, 40);
   const updated = await withLock(`order:${orderNo}`, async () => {
     const order = await getOrder(s, orderNo);
     if (!order) bad(404, "Order not found");
+    const prevStatus = order.orderStatus;
     if (b.paymentStatus !== undefined) {
       if (!PAY.includes(b.paymentStatus)) bad(400, "Invalid payment status");
       if (b.paymentStatus === "Paid") await reduceStock(s, order, false);
@@ -1221,6 +1235,9 @@ async function adminOrderUpdate(req, s) {
       who: "admin",
       what: notes.join("; ") || "Updated",
     });
+    if (order.orderStatus === "Cancelled" && prevStatus !== "Cancelled") {
+      await trySendOrderCancelled(order, sendEmail, emailConfigured);
+    }
     await saveOrder(s, order);
     return order;
   });
@@ -1574,7 +1591,7 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
         const s = await getRequestStore();
         if (path === "/admin/orders" && m === "GET") return await adminOrders(s);
         if (path === "/admin/stats" && m === "GET") return await adminStats(s);
-        if (path === "/admin/order" && m === "POST") return await adminOrderUpdate(req, s);
+        if (path === "/admin/order" && m === "POST") return await adminOrderUpdate(req, s, emailOpts);
         if (path === "/admin/order" && m === "DELETE") return await adminOrderDelete(url, s);
         if (path === "/admin/product-image" && m === "POST") return await adminProductImageUpload(req, s);
         if (path === "/admin/product-image" && m === "DELETE") return await adminProductImageDelete(url, s);

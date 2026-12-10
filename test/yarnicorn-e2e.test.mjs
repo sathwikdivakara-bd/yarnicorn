@@ -189,6 +189,7 @@ test("COD & UPI on Delivery orders deduct inventory, prevent duplicates, and res
       body: JSON.stringify({ orderNo: codOrder.orderNo, orderStatus: "Cancelled" }),
     }));
     assert.equal(cancelRes.status, 200);
+    assert.ok(mailer.sent.some((m) => m.to === "ananya@example.com" && m.subject.includes("Cancelled")));
     const pRestored = await (await handler(new Request("https://shop.test/api/products"))).json();
     assert.equal(pRestored.products.find((p) => p.id === "p_sunflower").stock, 15);
 
