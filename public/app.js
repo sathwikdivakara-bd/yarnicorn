@@ -1386,7 +1386,7 @@ async function startRazorpay() {
 }
 
 /* ---------- Tracking ---------- */
-const TRACK_STEPS = ["Order Placed", "Confirmed", "Preparing", "Packed", "Shipped", "Out for Delivery", "Delivered"];
+const TRACK_STEPS = ["Order Placed", "Shipped", "Out for Delivery"];
 $("#trackForm").addEventListener("submit", async (e) => {
   e.preventDefault(); const f = e.target, out = $("#trackOut"), id = f.phone.value.trim();
   out.textContent = "Looking it up…";
@@ -1394,7 +1394,7 @@ $("#trackForm").addEventListener("submit", async (e) => {
     const q = new URLSearchParams({ order: f.order.value.trim() });
     if (id.includes("@")) q.set("email", id); else q.set("phone", id);
     const { order: o } = await api("/track?" + q);
-    const norm = o.orderStatus === "Placed" ? "Order Placed" : o.orderStatus;
+    const norm = (o.orderStatus === "Placed" || o.orderStatus === "Confirmed") ? "Order Placed" : o.orderStatus;
     const idx = TRACK_STEPS.indexOf(norm);
     const stepsHtml = norm === "Cancelled" ? `<div class="track-steps"><span class="track-step" style="background:var(--danger-bg);color:var(--danger)">Cancelled</span></div>` : `<div class="track-steps">${TRACK_STEPS.map((st, i) => `<span class="track-step ${i < idx ? "done" : i === idx ? "current" : ""}">${esc(st)}</span>`).join("")}</div>`;
     out.innerHTML = `<div class="box"><strong>${esc(o.orderNo)}</strong> · <span class="pill ${esc(o.paymentStatus)}">${esc(o.paymentStatus)}</span>${stepsHtml}${o.deliveryCode ? `<div>6-Digit Delivery Code: <strong style="color:var(--accent);letter-spacing:2px">${esc(o.deliveryCode)}</strong></div>` : ""}${o.trackingId ? `<div>India Post Tracking: <strong>${esc(o.trackingId)}</strong></div>` : ""}<div>${o.items.map((i) => `${esc(i.name)}${i.options ? ` (${esc(optionsText(i.options))})` : ""} × ${i.qty}`).join(", ")}</div><div>Total: <strong>${inr(o.total)}</strong></div></div>`;

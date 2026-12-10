@@ -3,6 +3,7 @@ import {
   isEmailConfigured as defaultIsEmailConfigured,
   renderOrderCancelledEmail,
   renderOrderConfirmationEmail,
+  renderOrderStatusEmail,
   renderOtpEmail,
   sendTransactionalEmail,
 } from "../../lib/email-service.mjs";
@@ -521,6 +522,18 @@ async function trySendOrderCancelled(order, sendEmail, emailConfigured) {
     const emailPayload = renderOrderCancelledEmail({ order, appUrl: env("APP_URL") });
     await sendEmail({ to: order.customer.email, ...emailPayload });
     order.cancellationEmailSent = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function trySendOrderStatusEmail(order, status, sendEmail, emailConfigured) {
+  if (!emailConfigured || !order.customer?.email) return false;
+  if (status !== "Shipped" && status !== "Out for Delivery") return false;
+  try {
+    const emailPayload = renderOrderStatusEmail({ order, status, appUrl: env("APP_URL") });
+    await sendEmail({ to: order.customer.email, ...emailPayload });
     return true;
   } catch {
     return false;
@@ -1235,8 +1248,14 @@ async function adminOrderUpdate(req, s, { sendEmail, emailConfigured } = {}) {
       who: "admin",
       what: notes.join("; ") || "Updated",
     });
-    if (order.orderStatus === "Cancelled" && prevStatus !== "Cancelled") {
-      await trySendOrderCancelled(order, sendEmail, emailConfigured);
+    if (order.orderStatus !== prevStatus) {
+      if (order.orderStatus === "Order Placed") {
+        await trySendOrderConfirmation(order, sendEmail, emailConfigured);
+      } else if (order.orderStatus === "Shipped" || order.orderStatus === "Out for Delivery") {
+        await trySendOrderStatusEmail(order, order.orderStatus, sendEmail, emailConfigured);
+      } else if (order.orderStatus === "Cancelled") {
+        await trySendOrderCancelled(order, sendEmail, emailConfigured);
+      }
     }
     await saveOrder(s, order);
     return order;

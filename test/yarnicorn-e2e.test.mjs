@@ -228,6 +228,22 @@ test("COD & UPI on Delivery orders deduct inventory, prevent duplicates, and res
     assert.equal(trackUpdateRes.status, 200);
     assert.equal((await trackUpdateRes.json()).order.trackingId, "EA123456789IN");
 
+    const shipRes = await handler(new Request("https://shop.test/api/admin/order", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-token": adminToken },
+      body: JSON.stringify({ orderNo: upiOrder.orderNo, orderStatus: "Shipped" }),
+    }));
+    assert.equal(shipRes.status, 200);
+    assert.ok(mailer.sent.some((m) => m.subject.includes("Order Shipped")));
+
+    const outRes = await handler(new Request("https://shop.test/api/admin/order", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-token": adminToken },
+      body: JSON.stringify({ orderNo: upiOrder.orderNo, orderStatus: "Out for Delivery" }),
+    }));
+    assert.equal(outRes.status, 200);
+    assert.ok(mailer.sent.some((m) => m.subject.includes("Out for Delivery")));
+
     const myOrdersRes = await handler(new Request("https://shop.test/api/my-orders", {
       headers: { "x-customer-token": custToken },
     }));

@@ -5,7 +5,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const inr = (n) => "₹" + Number(n || 0).toLocaleString("en-IN");
 const PAY = ["Pending", "Paid", "Failed", "Refunded"];
-const STAT = ["Order Placed", "Placed", "Confirmed", "Preparing", "Packed", "Shipped", "Out for Delivery", "Delivered", "Cancelled"];
+const STAT = ["Order Placed", "Shipped", "Out for Delivery", "Cancelled"];
 
 let token = "";
 try { token = sessionStorage.getItem("yc_admin") || ""; } catch { /* ignore */ }
@@ -116,7 +116,7 @@ function renderOrders(orders) {
       <td data-label="Items" style="min-width:170px">${itemText}${o.giftWrap ? `<br><small class="ok">🎁 Gift Wrap (+${inr(o.giftWrapCharge || 49)})${o.giftNote ? `: "${esc(o.giftNote)}"` : ""}</small>` : ""}</td>
       <td data-label="Total" class="nowrap"><strong>${inr(o.total)}</strong><br><small>${esc(methodLabel(o.paymentMethod))}</small>${o.utr ? `<br><small class="ok">UTR: ${esc(o.utr)}</small>` : ""}<br><small>${o.delivery ? inr(o.delivery) + " delivery" : "Free delivery"}</small></td>
       <td data-label="Payment"><select data-k="paymentStatus" aria-label="Payment status for ${esc(o.orderNo)}">${opts(PAY, o.paymentStatus)}</select>${canCollect ? `<br><button type="button" class="btn small primary" style="margin-top:.3rem" data-collect="${esc(o.orderNo)}">${o.paymentMethod === "upi_scanner" ? "Mark Paid" : "Mark Collected"}</button>` : ""}</td>
-      <td data-label="Status"><select data-k="orderStatus" aria-label="Order status for ${esc(o.orderNo)}">${opts(STAT, o.orderStatus)}</select><div class="row" style="margin-top:.35rem;gap:.25rem"><input data-track-input placeholder="India Post ID" maxlength="60" value="${esc(o.trackingId || "")}" style="min-width:110px;padding:.25rem .4rem;font-size:.78rem"><button type="button" class="btn small ghost" data-track-save="${esc(o.orderNo)}">Save</button></div></td>
+      <td data-label="Status"><select data-k="orderStatus" aria-label="Order status for ${esc(o.orderNo)}">${opts(STAT, (o.orderStatus === "Confirmed" || o.orderStatus === "Placed") ? "Order Placed" : o.orderStatus)}</select><div class="row" style="margin-top:.35rem;gap:.25rem"><input data-track-input placeholder="India Post ID" maxlength="60" value="${esc(o.trackingId || "")}" style="min-width:110px;padding:.25rem .4rem;font-size:.78rem"><button type="button" class="btn small ghost" data-track-save="${esc(o.orderNo)}">Save</button></div></td>
       <td data-label="Actions" class="nowrap"><button type="button" class="btn small ghost" data-print="${esc(o.orderNo)}">Print Bill</button> <a class="btn small wa" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a> <button type="button" class="btn small ghost" style="color:var(--danger)" data-del-order="${esc(o.orderNo)}">Delete</button></td>
     </tr>`;
   }).join("")}</tbody></table>`;
