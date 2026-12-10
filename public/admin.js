@@ -108,15 +108,30 @@ function renderOrders(orders) {
     }).join("");
     const canCollect = (o.paymentMethod === "cod" || o.paymentMethod === "upi_on_delivery" || o.paymentMethod === "upi_scanner") && o.paymentStatus !== "Paid" && o.orderStatus !== "Cancelled";
 
+    const sh = o.shipment || {};
+    const showShip = o.orderStatus === "Shipped";
+    const emailBadge = o.lastTrackingEmailStatus
+      ? `<br><span class="email-badge" title="${o.lastTrackingEmailSentAt ? esc(new Date(o.lastTrackingEmailSentAt).toLocaleString("en-IN")) : ""}">✉ Email sent: ${esc(o.lastTrackingEmailStatus)}</span>`
+      : "";
+
     return `<tr data-no="${esc(o.orderNo)}">
-      <td data-label="Order" class="nowrap"><strong>${esc(o.orderNo)}</strong>${o.deliveryCode ? `<br><small>Code: <strong style="color:var(--accent);letter-spacing:1px">${esc(o.deliveryCode)}</strong></small>` : ""}${o.needsAttention ? '<br><span class="attention">Check stock</span>' : ""}${o.razorpayPaymentId ? `<br><small class="muted">Ref: ${esc(o.razorpayPaymentId)}</small>` : ""}${history ? `<details><summary>History</summary><small>${history}</small></details>` : ""}</td>
+      <td data-label="Order" class="nowrap"><strong>${esc(o.orderNo)}</strong>${o.deliveryCode ? `<br><small>Code: <strong style="color:var(--accent);letter-spacing:1px">${esc(o.deliveryCode)}</strong></small>` : ""}${emailBadge}${o.needsAttention ? '<br><span class="attention">Check stock</span>' : ""}${o.razorpayPaymentId ? `<br><small class="muted">Ref: ${esc(o.razorpayPaymentId)}</small>` : ""}${history ? `<details><summary>History</summary><small>${history}</small></details>` : ""}</td>
       <td data-label="Date" class="nowrap">${esc(new Date(o.createdAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }))}</td>
       <td data-label="Customer"><strong>${esc(o.customer.name)}</strong><br><a href="tel:${esc(o.customer.phone)}">${esc(o.customer.phone)}</a><br><small>${esc(o.customer.email)}</small></td>
       <td data-label="Address" style="min-width:180px">${esc(destination)} - ${esc(o.customer.pin)}${o.customer.notes ? `<br><small class="muted">Notes: ${esc(o.customer.notes)}</small>` : ""}</td>
       <td data-label="Items" style="min-width:170px">${itemText}${o.giftWrap ? `<br><small class="ok">🎁 Gift Wrap (+${inr(o.giftWrapCharge || 49)})${o.giftNote ? `: "${esc(o.giftNote)}"` : ""}</small>` : ""}</td>
       <td data-label="Total" class="nowrap"><strong>${inr(o.total)}</strong><br><small>${esc(methodLabel(o.paymentMethod))}</small>${o.utr ? `<br><small class="ok">UTR: ${esc(o.utr)}</small>` : ""}<br><small>${o.delivery ? inr(o.delivery) + " delivery" : "Free delivery"}</small></td>
       <td data-label="Payment"><select data-k="paymentStatus" aria-label="Payment status for ${esc(o.orderNo)}">${opts(PAY, o.paymentStatus)}</select>${canCollect ? `<br><button type="button" class="btn small primary" style="margin-top:.3rem" data-collect="${esc(o.orderNo)}">${o.paymentMethod === "upi_scanner" ? "Mark Paid" : "Mark Collected"}</button>` : ""}</td>
-      <td data-label="Status"><select data-k="orderStatus" aria-label="Order status for ${esc(o.orderNo)}">${opts(STAT, o.orderStatus)}</select><div class="row" style="margin-top:.35rem;gap:.25rem"><input data-track-input placeholder="India Post ID" maxlength="60" value="${esc(o.trackingId || "")}" style="min-width:110px;padding:.25rem .4rem;font-size:.78rem"><button type="button" class="btn small ghost" data-track-save="${esc(o.orderNo)}">Save</button></div></td>
+      <td data-label="Status">
+        <select data-k="orderStatus" aria-label="Order status for ${esc(o.orderNo)}">${opts(STAT, o.orderStatus)}</select>
+        ${sh.courierName || sh.trackingNumber ? `<div class="muted" style="font-size:.76rem;margin-top:.25rem">🚚 ${esc(sh.courierName || "Courier")}${sh.trackingNumber ? ` · <code>${esc(sh.trackingNumber)}</code>` : ""}${sh.trackingUrl ? ` · <a href="${esc(sh.trackingUrl)}" target="_blank" rel="noopener">Link</a>` : ""}</div>` : ""}
+        <div class="ship-box" data-ship-box ${showShip ? "" : "hidden"}>
+          <input data-ship-courier placeholder="DTDC, India Post, Delhivery..." maxlength="80" value="${esc(sh.courierName || "")}" aria-label="Courier Name">
+          <input data-ship-number placeholder="Tracking ID / AWB (optional)" maxlength="80" value="${esc(sh.trackingNumber || o.trackingId || "")}" aria-label="Tracking Number">
+          <input data-ship-url type="url" placeholder="https://... (optional)" maxlength="500" value="${esc(sh.trackingUrl || "")}" aria-label="Courier Tracking URL">
+          <button type="button" class="btn small primary" data-ship-save="${esc(o.orderNo)}">Save &amp; Email Customer</button>
+        </div>
+      </td>
       <td data-label="Actions" class="nowrap"><button type="button" class="btn small ghost" data-print="${esc(o.orderNo)}">Print Bill</button> <a class="btn small wa" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a> <button type="button" class="btn small ghost" style="color:var(--danger)" data-del-order="${esc(o.orderNo)}">Delete</button></td>
     </tr>`;
   }).join("")}</tbody></table>`;
@@ -141,27 +156,47 @@ $("#ordersWrap").addEventListener("focusout", () => setTimeout(() => {
 }, 150));
 $("#ordersWrap").addEventListener("change", async (e) => {
   const sel = e.target.closest("select[data-k]"); if (!sel) return;
-  const no = sel.closest("tr").dataset.no;
+  const tr = sel.closest("tr");
+  const no = tr.dataset.no;
+  if (sel.dataset.k === "orderStatus" && sel.value === "Shipped") {
+    const box = tr.querySelector("[data-ship-box]");
+    if (box) {
+      box.hidden = false;
+      box.querySelector("[data-ship-courier]")?.focus();
+      toast("Enter courier details and click Save & Email Customer");
+      return;
+    }
+  }
   sel.disabled = true;
   try {
-    await api("/admin/order", { method: "POST", body: JSON.stringify({ orderNo: no, [sel.dataset.k]: sel.value }) });
-    toast("Order updated");
+    const payload = sel.dataset.k === "orderStatus" ? { status: sel.value } : { [sel.dataset.k]: sel.value };
+    await api(`/admin/orders/${encodeURIComponent(no)}`, { method: "PATCH", body: JSON.stringify(payload) });
+    toast(sel.dataset.k === "orderStatus" && ["Order Placed", "Shipped", "Out for Delivery", "Delivered"].includes(sel.value)
+      ? `Status updated to ${sel.value} & tracking email sent`
+      : "Order updated");
     loadProducts();
   } catch (err) { toast(err.message); }
   sel.disabled = false;
   loadOrders(true); loadStats();
 });
 $("#ordersWrap").addEventListener("click", async (e) => {
-  const trackBtn = e.target.closest("[data-track-save]");
-  if (trackBtn) {
-    const tr = trackBtn.closest("tr");
-    const trackingId = tr?.querySelector("[data-track-input]")?.value.trim() || "";
-    trackBtn.disabled = true;
+  const shipBtn = e.target.closest("[data-ship-save]");
+  if (shipBtn) {
+    const tr = shipBtn.closest("tr");
+    const no = shipBtn.dataset.shipSave;
+    const status = tr?.querySelector('select[data-k="orderStatus"]')?.value || "Shipped";
+    const courierName = tr?.querySelector("[data-ship-courier]")?.value.trim() || "";
+    const trackingNumber = tr?.querySelector("[data-ship-number]")?.value.trim() || "";
+    const trackingUrl = tr?.querySelector("[data-ship-url]")?.value.trim() || "";
+    shipBtn.disabled = true;
     try {
-      await api("/admin/order", { method: "POST", body: JSON.stringify({ orderNo: trackBtn.dataset.trackSave, trackingId }) });
-      toast("Tracking ID saved");
-      loadOrders(true);
-    } catch (err) { toast(err.message); trackBtn.disabled = false; }
+      await api(`/admin/orders/${encodeURIComponent(no)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status, courierName, trackingNumber, trackingUrl }),
+      });
+      toast("Shipment saved & tracking email sent");
+      loadOrders(true); loadStats();
+    } catch (err) { toast(err.message); shipBtn.disabled = false; }
     return;
   }
   const collectBtn = e.target.closest("[data-collect]");

@@ -1,9 +1,14 @@
 import crypto from "node:crypto";
 import {
+  TRACKING_STAGES,
   isEmailConfigured as defaultIsEmailConfigured,
+  normalizeTrackingStage,
   renderOrderConfirmationEmail,
   renderOtpEmail,
+  sanitizeTrackingUrl,
+  sendOrderTrackingEmail,
   sendTransactionalEmail,
+  verifyOrderTrackToken,
 } from "../../lib/email-service.mjs";
 import {
   OTP_TTL_SECONDS,
@@ -156,13 +161,23 @@ function requireAdmin(req) {
   if (!data.exp || data.exp < Date.now()) bad(401, "Session expired. Please log in again");
 }
 
-function hashPassword(password) {
+function hashPasswordWithSalt(password) {
   const salt = crypto.randomBytes(16).toString("hex");
   const hash = crypto.scryptSync(String(password), salt, 64).toString("hex");
-  return `${salt}:${hash}`;
+  return { salt, passwordHash: `${salt}:${hash}` };
 }
-function verifyPassword(password, stored) {
-  const [salt, expected] = String(stored || "").split(":");
+function hashPassword(password) {
+  return hashPasswordWithSalt(password).passwordHash;
+}
+function verifyPassword(password, stored, explicitSalt = "") {
+  const str = String(stored || "");
+  let salt = explicitSalt;
+  let expected = str;
+  if (str.includes(":")) {
+    const parts = str.split(":");
+    salt = parts[0];
+    expected = parts[1];
+  }
   if (!salt || !expected) return false;
   const actual = crypto.scryptSync(String(password), salt, 64).toString("hex");
   return safeEq(actual, expected);
@@ -176,6 +191,7 @@ function makeCustomerToken(user) {
     phone: user.phone || "",
     email,
     name: user.name || (email ? email.split("@")[0] : ""),
+    pwdAt: Number(user.passwordUpdatedAt) || 0,
     exp: Date.now() + 30 * 24 * 3600 * 1000,
   })).toString("base64url");
   return `${payload}.${sign(payload)}`;
@@ -201,7 +217,41 @@ function requireCustomer(req) {
     phone: data.phone || "",
     email: normalizeEmail(data.email || ""),
     role: "customer",
+    pwdAt: Number(data.pwdAt) || 0,
   };
+}
+async function getCustomerByEmail(s, email) {
+  const norm = normalizeEmail(email);
+  if (!norm) return null;
+  const byAccount = await s.get(`customer_account:${shaHex(norm)}`, { type: "json" });
+  if (byAccount) return byAccount;
+  const emailMap = await s.get(`customer_email:${shaHex(norm)}`, { type: "json" });
+  if (emailMap?.phone) {
+    const byPhone = await s.get(`customer:${emailMap.phone}`, { type: "json" });
+    if (byPhone) return byPhone;
+  }
+  return null;
+}
+async function saveCustomerRecord(s, user) {
+  const email = normalizeEmail(user.email);
+  const record = { ...user, email };
+  const ops = [s.setJSON(`customer_account:${shaHex(email)}`, record)];
+  if (record.phone) {
+    ops.push(s.setJSON(`customer:${record.phone}`, record));
+    ops.push(s.setJSON(`customer_email:${shaHex(email)}`, { phone: record.phone, savedAddress: record.savedAddress || null }));
+  }
+  await Promise.all(ops);
+  return record;
+}
+async function requireCustomerSession(req, s) {
+  const u = requireCustomer(req);
+  const stored = u.email
+    ? await getCustomerByEmail(s, u.email)
+    : (u.phone ? await s.get(`customer:${u.phone}`, { type: "json" }) : null);
+  if (stored?.passwordUpdatedAt && Number(u.pwdAt || 0) !== Number(stored.passwordUpdatedAt)) {
+    bad(401, "Session expired because your password was changed. Please log in again.");
+  }
+  return u;
 }
 
 /* ---------- data ---------- */
@@ -414,19 +464,27 @@ const pubProduct = (p) => {
 };
 
 const pubOrder = (o) => ({
+  id: o.orderNo,
   orderNo: o.orderNo, createdAt: o.createdAt, updatedAt: o.updatedAt || o.createdAt, customer: o.customer, items: o.items,
   subtotal: o.subtotal, discount: o.discount || 0, giftWrap: !!o.giftWrap, giftWrapCharge: o.giftWrapCharge || 0, giftNote: o.giftNote || "", delivery: o.delivery, total: o.total,
-  paymentStatus: o.paymentStatus, orderStatus: o.orderStatus, paymentMethod: o.paymentMethod || "upi_scanner",
-  deliveryCode: o.deliveryCode || "", trackingId: o.trackingId || "", utr: o.utr || "",
+  paymentStatus: o.paymentStatus, status: o.orderStatus, orderStatus: o.orderStatus, paymentMethod: o.paymentMethod || "upi_scanner",
+  deliveryCode: o.deliveryCode || "", trackingId: o.trackingId || o.shipment?.trackingNumber || "", utr: o.utr || "",
+  shipment: o.shipment || null,
+  statusHistory: Array.isArray(o.statusHistory) ? o.statusHistory : [{ status: normalizeTrackingStage(o.orderStatus), updatedAt: o.createdAt, note: "Order placed" }],
+  lastTrackingEmailSentAt: o.lastTrackingEmailSentAt || "",
+  lastTrackingEmailStatus: o.lastTrackingEmailStatus || "",
   estimatedDelivery: o.estimatedDelivery || "Made in 3–7 days · Delivery in 4–8 days after dispatch",
   needsAttention: !!o.needsAttention, stockReduced: !!o.stockReduced, stockRestored: !!o.stockRestored,
   history: Array.isArray(o.history) ? o.history.slice(-20) : [],
 });
 
 const pubTrackedOrder = (o) => ({
+  id: o.orderNo,
   orderNo: o.orderNo, createdAt: o.createdAt, updatedAt: o.updatedAt || o.createdAt,
-  paymentStatus: o.paymentStatus, orderStatus: o.orderStatus, paymentMethod: o.paymentMethod || "upi_scanner",
-  deliveryCode: o.deliveryCode || "", trackingId: o.trackingId || "", utr: o.utr || "",
+  paymentStatus: o.paymentStatus, status: o.orderStatus, orderStatus: o.orderStatus, paymentMethod: o.paymentMethod || "upi_scanner",
+  deliveryCode: o.deliveryCode || "", trackingId: o.trackingId || o.shipment?.trackingNumber || "", utr: o.utr || "",
+  shipment: o.shipment || null,
+  statusHistory: Array.isArray(o.statusHistory) ? o.statusHistory : [{ status: normalizeTrackingStage(o.orderStatus), updatedAt: o.createdAt, note: "Order placed" }],
   giftWrap: !!o.giftWrap, giftWrapCharge: o.giftWrapCharge || 0, giftNote: o.giftNote || "",
   estimatedDelivery: o.estimatedDelivery || "Made in 3–7 days · Delivery in 4–8 days after dispatch",
   items: o.items.map(({ name, color, qty, options, note, price }) => ({
@@ -502,26 +560,169 @@ async function createRzpOrder(order) {
   return d.id;
 }
 
-async function trySendOrderConfirmation(order, sendEmail, emailConfigured) {
-  if (!emailConfigured || order.confirmationEmailSent) return false;
+async function trySendOrderTracking(order, sendEmail, emailConfigured, { force = false } = {}) {
+  if (!sendEmail) return false;
+  if (!force && !emailConfigured && process.env.NODE_ENV === "production" && process.env.VERCEL_ENV === "production") return false;
   try {
-    const emailPayload = renderOrderConfirmationEmail({ order, appUrl: env("APP_URL") });
-    await sendEmail({ to: order.customer.email, ...emailPayload });
+    await sendOrderTrackingEmail({ order, siteUrl: env("APP_URL"), sendEmail });
     order.confirmationEmailSent = true;
+    order.lastTrackingEmailSentAt = new Date().toISOString();
+    order.lastTrackingEmailStatus = normalizeTrackingStage(order.orderStatus);
     return true;
   } catch {
     return false;
   }
 }
 
+async function trySendOrderConfirmation(order, sendEmail, emailConfigured) {
+  if (order.confirmationEmailSent) return false;
+  return trySendOrderTracking(order, sendEmail, emailConfigured);
+}
+
 /* ---------- customer auth handlers ---------- */
 function validatePasswordRules(password) {
   const p = String(password || "");
-  if (p.length < 6 || p.length > 100) bad(400, "Password must be 6–100 characters long");
+  if (p.length < 8 || p.length > 100) bad(400, "Password must be 8–100 characters long");
   if (!/[A-Za-z]/.test(p) || !/\d/.test(p)) {
     bad(400, "Password must include at least 1 letter and 1 number");
   }
   return p;
+}
+
+function normalizePhone10(raw) {
+  let phone = String(raw || "").replace(/\D/g, "");
+  if (phone.length === 12 && phone.startsWith("91")) phone = phone.slice(2);
+  return phone;
+}
+
+async function customerRegisterRequestOtp(req, s, { sendEmail }) {
+  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  const b = await readBody(req, 4000);
+  const name = clean(b.name, 80);
+  const email = normalizeEmail(b.email);
+  const phone = normalizePhone10(b.phone);
+  validatePasswordRules(b.password);
+  if (name.length < 2) bad(400, "Please enter your name");
+  if (!isValidEmail(email)) bad(400, "Enter a valid email address");
+  if (!/^[6-9]\d{9}$/.test(phone)) bad(400, "Enter a valid 10-digit phone number");
+
+  const existingByEmail = await getCustomerByEmail(s, email);
+  if (existingByEmail) bad(409, "An account with this email already exists. Please log in.");
+  const existingByPhone = await s.get(`customer:${phone}`, { type: "json" });
+  if (existingByPhone) bad(409, "An account with this phone number already exists. Please log in.");
+
+  await rateLimit(s, req, "otp_register", 3, 10 * 60 * 1000, email);
+  const otp = generateOtp();
+  const challengeToken = createOtpChallenge({
+    email,
+    purpose: "register",
+    otp,
+    ttlSeconds: OTP_TTL_SECONDS,
+  });
+  await sendEmail({
+    to: email,
+    ...renderOtpEmail({ otp, purpose: "register", expiresMinutes: Math.round(OTP_TTL_SECONDS / 60) }),
+  });
+  return J({ ok: true, challengeToken, expiresIn: OTP_TTL_SECONDS });
+}
+
+async function customerRegisterVerify(req, s) {
+  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  const b = await readBody(req, 4000);
+  const name = clean(b.name, 80);
+  const email = normalizeEmail(b.email);
+  const phone = normalizePhone10(b.phone);
+  const password = validatePasswordRules(b.password);
+  if (name.length < 2) bad(400, "Please enter your name");
+  if (!isValidEmail(email)) bad(400, "Enter a valid email address");
+  if (!/^[6-9]\d{9}$/.test(phone)) bad(400, "Enter a valid 10-digit phone number");
+
+  const existingByEmail = await getCustomerByEmail(s, email);
+  if (existingByEmail) bad(409, "An account with this email already exists. Please log in.");
+
+  const check = verifyOtpChallenge({
+    token: b.challengeToken,
+    email,
+    purpose: "register",
+    otp: b.otp,
+  });
+  if (!check.ok) bad(check.status, check.error);
+
+  const now = Date.now();
+  const { salt, passwordHash } = hashPasswordWithSalt(password);
+  const user = {
+    name,
+    phone,
+    email,
+    salt,
+    passwordHash,
+    emailVerified: true,
+    passwordUpdatedAt: now,
+    createdAt: new Date(now).toISOString(),
+    updatedAt: new Date(now).toISOString(),
+  };
+  await saveCustomerRecord(s, user);
+  const customer = { name: user.name, email: user.email, phone: user.phone };
+  const pubUser = { ...customer, savedAddress: null, passwordUpdatedAt: user.passwordUpdatedAt };
+  const customerToken = makeCustomerToken(pubUser);
+  return J({ ok: true, token: customerToken, customerToken, customer, user: { ...customer, savedAddress: null } }, 201);
+}
+
+async function customerForgotPasswordRequestOtp(req, s, { sendEmail }) {
+  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  const b = await readBody(req, 2000);
+  const email = normalizeEmail(b.email);
+  if (!isValidEmail(email)) bad(400, "Enter a valid email address");
+  await rateLimit(s, req, "otp_reset", 3, 10 * 60 * 1000, email);
+
+  const user = await getCustomerByEmail(s, email);
+  if (!user) {
+    return J({ error: "No registered account found with this email. Please register first.", code: "USER_NOT_REGISTERED" }, 404);
+  }
+  const otp = generateOtp();
+  const challengeToken = createOtpChallenge({
+    email,
+    purpose: "reset_password",
+    otp,
+    ttlSeconds: OTP_TTL_SECONDS,
+  });
+  await sendEmail({
+    to: email,
+    ...renderOtpEmail({ otp, purpose: "reset_password", expiresMinutes: Math.round(OTP_TTL_SECONDS / 60) }),
+  });
+  return J({ ok: true, challengeToken, expiresIn: OTP_TTL_SECONDS });
+}
+
+async function customerForgotPasswordReset(req, s) {
+  if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
+  const b = await readBody(req, 4000);
+  const email = normalizeEmail(b.email);
+  if (!isValidEmail(email)) bad(400, "Enter a valid email address");
+  const newPassword = validatePasswordRules(b.newPassword ?? b.password);
+
+  const check = verifyOtpChallenge({
+    token: b.challengeToken,
+    email,
+    purpose: "reset_password",
+    otp: b.otp,
+  });
+  if (!check.ok) bad(check.status, check.error);
+
+  const user = await getCustomerByEmail(s, email);
+  if (!user) {
+    return J({ error: "No registered account found with this email. Please register first.", code: "USER_NOT_REGISTERED" }, 404);
+  }
+  const { salt, passwordHash } = hashPasswordWithSalt(newPassword);
+  const nextPwdAt = Math.max(Date.now(), (Number(user.passwordUpdatedAt) || 0) + 1);
+  user.salt = salt;
+  user.passwordHash = passwordHash;
+  user.passwordUpdatedAt = nextPwdAt;
+  user.updatedAt = new Date().toISOString();
+  await saveCustomerRecord(s, user);
+
+  const customer = { name: user.name, email: user.email, phone: user.phone || "" };
+  const customerToken = makeCustomerToken({ ...customer, passwordUpdatedAt: nextPwdAt });
+  return J({ ok: true, token: customerToken, customerToken, customer, user: { ...customer, savedAddress: user.savedAddress || null } });
 }
 
 async function customerRegister(req, s) {
@@ -529,57 +730,63 @@ async function customerRegister(req, s) {
   if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
   const b = await readBody(req, 4000);
   const name = clean(b.name, 80);
-  let phone = String(b.phone || "").replace(/\D/g, "");
-  if (phone.length === 12 && phone.startsWith("91")) phone = phone.slice(2);
-  const email = clean(b.email, 120).toLowerCase();
+  const phone = normalizePhone10(b.phone);
+  const email = normalizeEmail(b.email);
   const password = validatePasswordRules(b.password);
   if (name.length < 2) bad(400, "Please enter your name");
   if (!/^[6-9]\d{9}$/.test(phone)) bad(400, "Enter a valid 10-digit phone number");
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) bad(400, "Enter a valid email address");
+  if (!isValidEmail(email)) bad(400, "Enter a valid email address");
 
   const [existingByPhone, existingByEmail] = await Promise.all([
     s.get(`customer:${phone}`, { type: "json" }),
-    s.get(`customer_email:${shaHex(email)}`, { type: "json" }),
+    getCustomerByEmail(s, email),
   ]);
   if (existingByPhone) bad(409, "An account with this phone number already exists. Please log in.");
   if (existingByEmail) bad(409, "An account with this email already exists. Please log in.");
 
+  const now = Date.now();
+  const { salt, passwordHash } = hashPasswordWithSalt(password);
   const user = {
     name,
     phone,
     email,
-    passwordHash: hashPassword(password),
-    createdAt: new Date().toISOString(),
+    salt,
+    passwordHash,
+    emailVerified: true,
+    passwordUpdatedAt: now,
+    createdAt: new Date(now).toISOString(),
   };
-  await Promise.all([
-    s.setJSON(`customer:${phone}`, user),
-    s.setJSON(`customer_email:${shaHex(email)}`, { phone }),
-  ]);
+  await saveCustomerRecord(s, user);
   const pubUser = { name: user.name, phone: user.phone, email: user.email };
-  return J({ token: makeCustomerToken(pubUser), user: pubUser }, 201);
+  const token = makeCustomerToken({ ...pubUser, passwordUpdatedAt: now });
+  return J({ ok: true, token, customerToken: token, customer: pubUser, user: pubUser }, 201);
 }
 
 async function customerResetPassword(req, s) {
   await rateLimit(s, req, "cust_reset", 10, 15 * 60 * 1000);
   if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
   const b = await readBody(req, 4000);
-  let phone = String(b.phone || "").replace(/\D/g, "");
-  if (phone.length === 12 && phone.startsWith("91")) phone = phone.slice(2);
-  const email = clean(b.email, 120).toLowerCase();
+  const phone = normalizePhone10(b.phone);
+  const email = normalizeEmail(b.email);
   const password = validatePasswordRules(b.password);
   if (!/^[6-9]\d{9}$/.test(phone)) bad(400, "Enter your registered 10-digit phone number");
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) bad(400, "Enter your registered email address");
+  if (!isValidEmail(email)) bad(400, "Enter your registered email address");
 
   const user = await s.get(`customer:${phone}`, { type: "json" });
-  if (!user || String(user.email || "").toLowerCase() !== email) {
+  if (!user || normalizeEmail(user.email) !== email) {
     await sleep(400);
     bad(400, "Phone number and email do not match any registered account");
   }
-  user.passwordHash = hashPassword(password);
+  const { salt, passwordHash } = hashPasswordWithSalt(password);
+  const nextPwdAt = Math.max(Date.now(), (Number(user.passwordUpdatedAt) || 0) + 1);
+  user.salt = salt;
+  user.passwordHash = passwordHash;
+  user.passwordUpdatedAt = nextPwdAt;
   user.updatedAt = new Date().toISOString();
-  await s.setJSON(`customer:${phone}`, user);
+  await saveCustomerRecord(s, user);
   const pubUser = { name: user.name, phone: user.phone, email: user.email };
-  return J({ ok: true, token: makeCustomerToken(pubUser), user: pubUser });
+  const token = makeCustomerToken({ ...pubUser, passwordUpdatedAt: nextPwdAt });
+  return J({ ok: true, token, customerToken: token, customer: pubUser, user: pubUser });
 }
 
 async function customerRequestOtp(req, s, { sendEmail }) {
@@ -627,10 +834,14 @@ async function customerVerifyOtp(req, s) {
 }
 
 async function customerDeleteAccount(req, s) {
-  const user = requireCustomer(req);
+  const user = await requireCustomerSession(req, s);
   const ops = [];
   if (user.phone) ops.push(s.delete(`customer:${user.phone}`));
-  if (user.email) ops.push(s.delete(`customer_email:${shaHex(normalizeEmail(user.email))}`));
+  if (user.email) {
+    const h = shaHex(normalizeEmail(user.email));
+    ops.push(s.delete(`customer_email:${h}`));
+    ops.push(s.delete(`customer_account:${h}`));
+  }
   await Promise.all(ops);
   return J({ deleted: true });
 }
@@ -639,29 +850,33 @@ async function customerLogin(req, s) {
   await rateLimit(s, req, "cust_login", 20, 15 * 60 * 1000);
   if (!env("TOKEN_SECRET")) bad(500, "Server is not configured: set TOKEN_SECRET");
   const b = await readBody(req, 4000);
-  const identifier = clean(b.identifier || b.phone || b.email, 120);
+  const identifier = clean(b.email || b.identifier || b.phone, 120);
   const password = String(b.password || "");
-  if (!identifier || !password) bad(400, "Enter your phone/email and password");
+  if (!identifier || !password) bad(400, "Enter your email and password");
 
-  let phone = "";
+  let user = null;
   if (identifier.includes("@")) {
-    const map = await s.get(`customer_email:${shaHex(identifier.toLowerCase())}`, { type: "json" });
-    phone = map?.phone || "";
+    user = await getCustomerByEmail(s, identifier);
   } else {
-    phone = identifier.replace(/\D/g, "");
-    if (phone.length === 12 && phone.startsWith("91")) phone = phone.slice(2);
+    const phone = normalizePhone10(identifier);
+    user = phone ? await s.get(`customer:${phone}`, { type: "json" }) : null;
   }
-  const user = phone ? await s.get(`customer:${phone}`, { type: "json" }) : null;
-  if (!user || !verifyPassword(password, user.passwordHash)) {
+  if (!user) {
+    await sleep(250);
+    return J({ error: "Account not found. Please register first.", code: "USER_NOT_REGISTERED" }, 404);
+  }
+  if (!verifyPassword(password, user.passwordHash, user.salt || "")) {
     await sleep(400);
-    bad(401, "Invalid phone/email or password");
+    bad(401, "Incorrect password.");
   }
-  const pubUser = { name: user.name, phone: user.phone, email: user.email, savedAddress: user.savedAddress || null };
-  return J({ token: makeCustomerToken(pubUser), user: pubUser });
+  const customer = { name: user.name, email: user.email, phone: user.phone || "" };
+  const pubUser = { ...customer, savedAddress: user.savedAddress || null };
+  const customerToken = makeCustomerToken({ ...customer, passwordUpdatedAt: Number(user.passwordUpdatedAt) || 0 });
+  return J({ ok: true, token: customerToken, customerToken, customer, user: pubUser });
 }
 
 async function customerOrders(req, s) {
-  const user = requireCustomer(req);
+  const user = await requireCustomerSession(req, s);
   const { blobs } = await s.list({ prefix: "order:" });
   const all = (await Promise.all(blobs.map((x) => s.get(x.key, { type: "json" })))).filter(Boolean);
   const mine = all
@@ -675,7 +890,7 @@ async function customerOrders(req, s) {
 }
 
 async function submitOrderUtr(req, s) {
-  const user = requireCustomer(req);
+  const user = await requireCustomerSession(req, s);
   const b = await readBody(req, 2000);
   const orderNo = clean(b.orderNo, 40).toUpperCase();
   const utr = clean(b.utr, 40).replace(/\s+/g, "");
@@ -815,7 +1030,7 @@ async function priceCart(s, b, settings) {
 }
 
 async function requestOrderOtp(req, s, { sendEmail }) {
-  const authUser = requireCustomer(req);
+  const authUser = await requireCustomerSession(req, s);
   const email = normalizeEmail(authUser.email);
   if (!isValidEmail(email)) bad(401, "Verified customer email is required");
   await rateLimit(s, req, "otp_order", 5, 10 * 60 * 1000, email);
@@ -853,7 +1068,7 @@ async function requestOrderOtp(req, s, { sendEmail }) {
 }
 
 async function placeOrder(req, s, { sendEmail, emailConfigured }) {
-  const authUser = requireCustomer(req);
+  const authUser = await requireCustomerSession(req, s);
   const verifiedEmail = normalizeEmail(authUser.email);
   if (!isValidEmail(verifiedEmail)) bad(401, "Verified customer email is required");
   const b = await readBody(req);
@@ -932,6 +1147,14 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
     paymentMethod: requestedMethod,
     deliveryCode,
     trackingId: "",
+    shipment: null,
+    statusHistory: [{
+      status: "Order Placed",
+      updatedAt: d.toISOString(),
+      note: isPayOnDelivery ? `Order confirmed (${requestedMethod === "cod" ? "Cash on Delivery" : "UPI on Delivery"})` : "Order placed",
+    }],
+    lastTrackingEmailSentAt: "",
+    lastTrackingEmailStatus: "",
     utr: "",
     confirmationEmailSent: false,
     estimatedDelivery: "Made in 3–7 days · Delivery in 4–8 days after dispatch",
@@ -949,11 +1172,12 @@ async function placeOrder(req, s, { sendEmail, emailConfigured }) {
   if (requestedMethod === "razorpay") {
     order.razorpayOrderId = await createRzpOrder(order);
     razorpay = { keyId: env("RAZORPAY_KEY_ID"), orderId: order.razorpayOrderId, amount: order.total * 100 };
+    await trySendOrderTracking(order, sendEmail, emailConfigured);
   } else if (isPayOnDelivery) {
     await reduceStock(s, order, true);
-    await trySendOrderConfirmation(order, sendEmail, emailConfigured);
+    await trySendOrderTracking(order, sendEmail, emailConfigured);
   } else {
-    await trySendOrderConfirmation(order, sendEmail, emailConfigured);
+    await trySendOrderTracking(order, sendEmail, emailConfigured);
   }
 
   await saveOrder(s, order);
@@ -1061,14 +1285,17 @@ async function verifyPayment(req, s, emailOpts) {
 
 async function track(req, url, s) {
   await rateLimit(s, req, "track", 20, 10 * 60 * 1000);
-  const no = clean(url.searchParams.get("order"), 40).toUpperCase();
+  const no = clean(url.searchParams.get("orderId") || url.searchParams.get("order"), 40).toUpperCase();
+  const token = clean(url.searchParams.get("t"), 200);
   let phone = String(url.searchParams.get("phone") || "").replace(/\D/g, "");
   if (phone.length > 10) phone = phone.slice(-10);
   const email = clean(url.searchParams.get("email"), 120).toLowerCase();
   const order = no ? await getOrder(s, no) : null;
-  const phoneMatches = phone && order && order.customer.phone === phone;
-  const emailMatches = email && order && order.customer.email === email;
-  if (!order || (!phoneMatches && !emailMatches)) bad(404, "No order found with those details");
+  const orderEmail = normalizeEmail(order?.customerEmail || order?.customer?.email || "");
+  const tokenMatches = !!(token && order && orderEmail && verifyOrderTrackToken(token, order.orderNo, orderEmail, env("TOKEN_SECRET")));
+  const phoneMatches = !!(phone && order && order.customer?.phone === phone);
+  const emailMatches = !!(email && order && orderEmail === email);
+  if (!order || (!tokenMatches && !phoneMatches && !emailMatches)) bad(404, "No order found with those details");
   return J({ order: pubTrackedOrder(order) });
 }
 
@@ -1190,37 +1417,91 @@ async function adminOrders(s) {
   return J({ orders: orders.map((o) => ({ ...pubOrder(o), razorpayOrderId: o.razorpayOrderId || "", razorpayPaymentId: o.razorpayPaymentId || "" })) });
 }
 
-async function adminOrderUpdate(req, s) {
+async function adminOrderUpdate(req, s, emailOpts = {}, routeOrderNo = "") {
   const b = await readBody(req);
-  const orderNo = clean(b.orderNo, 40);
+  const orderNo = clean(routeOrderNo || b.orderNo || b.id, 40).toUpperCase();
+  const requestedStatus = b.status !== undefined ? clean(b.status, 32) : (b.orderStatus !== undefined ? clean(b.orderStatus, 32) : undefined);
+  const hasShipmentInput = b.courierName !== undefined || b.trackingNumber !== undefined || b.trackingUrl !== undefined || b.trackingId !== undefined;
+  const cleanTrackingUrl = b.trackingUrl !== undefined ? sanitizeTrackingUrl(b.trackingUrl) : undefined;
+  const cleanNote = clean(b.note, 200);
+
   const updated = await withLock(`order:${orderNo}`, async () => {
     const order = await getOrder(s, orderNo);
     if (!order) bad(404, "Order not found");
+    const prevStatus = order.orderStatus;
+    const prevShipmentKey = JSON.stringify(order.shipment || null);
+    const now = new Date().toISOString();
+
     if (b.paymentStatus !== undefined) {
       if (!PAY.includes(b.paymentStatus)) bad(400, "Invalid payment status");
       if (b.paymentStatus === "Paid") await reduceStock(s, order, false);
       if (b.paymentStatus === "Refunded") await restoreStock(s, order);
       order.paymentStatus = b.paymentStatus;
     }
-    if (b.orderStatus !== undefined) {
-      if (!STAT.includes(b.orderStatus)) bad(400, "Invalid order status");
-      order.orderStatus = b.orderStatus;
-      if (b.orderStatus === "Cancelled") await restoreStock(s, order);
+    if (requestedStatus !== undefined) {
+      if (!STAT.includes(requestedStatus)) bad(400, "Invalid order status");
+      order.orderStatus = requestedStatus;
+      if (requestedStatus === "Cancelled") await restoreStock(s, order);
     }
-    if (b.trackingId !== undefined) {
-      order.trackingId = clean(b.trackingId, 60);
+    if (hasShipmentInput || order.orderStatus === "Shipped") {
+      const cur = order.shipment || {};
+      const courierName = b.courierName !== undefined ? clean(b.courierName, 80) : (cur.courierName || "");
+      const trackingNumber = b.trackingNumber !== undefined
+        ? clean(b.trackingNumber, 80)
+        : (b.trackingId !== undefined ? clean(b.trackingId, 80) : (cur.trackingNumber || order.trackingId || ""));
+      const trackingUrl = cleanTrackingUrl !== undefined ? cleanTrackingUrl : (cur.trackingUrl || "");
+      if (courierName || trackingNumber || trackingUrl || order.orderStatus === "Shipped") {
+        order.shipment = {
+          courierName,
+          trackingNumber,
+          trackingUrl,
+          shippedAt: cur.shippedAt || now,
+        };
+      }
+      order.trackingId = trackingNumber;
     }
-    order.updatedAt = new Date().toISOString();
+
+    order.updatedAt = now;
     order.history = Array.isArray(order.history) ? order.history : [];
+    order.statusHistory = Array.isArray(order.statusHistory)
+      ? order.statusHistory
+      : [{ status: normalizeTrackingStage(prevStatus), updatedAt: order.createdAt || now, note: "Order placed" }];
+
     const notes = [];
     if (b.paymentStatus) notes.push(`Payment: ${b.paymentStatus}`);
-    if (b.orderStatus) notes.push(`Order: ${b.orderStatus}`);
-    if (b.trackingId !== undefined) notes.push(order.trackingId ? `Tracking ID: ${order.trackingId}` : "Tracking ID cleared");
+    if (requestedStatus !== undefined) notes.push(`Order: ${requestedStatus}`);
+    if (hasShipmentInput) {
+      const sh = order.shipment || {};
+      const parts = [
+        sh.courierName ? `Courier: ${sh.courierName}` : "",
+        sh.trackingNumber ? `AWB: ${sh.trackingNumber}` : "",
+        sh.trackingUrl ? `URL updated` : "",
+      ].filter(Boolean);
+      notes.push(parts.length ? parts.join(", ") : "Tracking cleared");
+    }
+    if (cleanNote) notes.push(cleanNote);
     order.history.push({
-      at: order.updatedAt,
+      at: now,
       who: "admin",
       what: notes.join("; ") || "Updated",
     });
+
+    const statusChanged = requestedStatus !== undefined && requestedStatus !== prevStatus;
+    const shipmentChanged = JSON.stringify(order.shipment || null) !== prevShipmentKey;
+    const isTrackingStage = TRACKING_STAGES.includes(order.orderStatus);
+    const shouldNotify = (statusChanged && isTrackingStage) || (shipmentChanged && order.orderStatus === "Shipped");
+
+    if (shouldNotify) {
+      order.statusHistory.push({
+        status: order.orderStatus,
+        updatedAt: now,
+        note: cleanNote || (order.orderStatus === "Shipped" && order.shipment?.courierName
+          ? `Shipped via ${order.shipment.courierName}${order.shipment.trackingNumber ? ` (${order.shipment.trackingNumber})` : ""}`
+          : `Status updated to ${order.orderStatus}`),
+      });
+      await trySendOrderTracking(order, emailOpts.sendEmail, emailOpts.emailConfigured, { force: true });
+    }
+
     await saveOrder(s, order);
     return order;
   });
@@ -1521,17 +1802,21 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
       }
       if (path === "/pincode" && m === "GET") return await lookupPincode(req, url, await getRequestStore());
       if (path === "/image" && m === "GET") return await image(url, await getRequestStore());
+      if (path === "/auth/register/request-otp" && m === "POST") return await customerRegisterRequestOtp(req, await getRequestStore(), emailOpts);
+      if (path === "/auth/register/verify" && m === "POST") return await customerRegisterVerify(req, await getRequestStore());
+      if (path === "/auth/forgot-password/request-otp" && m === "POST") return await customerForgotPasswordRequestOtp(req, await getRequestStore(), emailOpts);
+      if (path === "/auth/forgot-password/reset" && m === "POST") return await customerForgotPasswordReset(req, await getRequestStore());
       if (path === "/auth/request-otp" && m === "POST") return await customerRequestOtp(req, await getRequestStore(), emailOpts);
       if (path === "/auth/verify-otp" && m === "POST") return await customerVerifyOtp(req, await getRequestStore());
       if (path === "/auth/register" && m === "POST") return await customerRegister(req, await getRequestStore());
       if (path === "/auth/login" && m === "POST") return await customerLogin(req, await getRequestStore());
       if (path === "/auth/reset-password" && m === "POST") return await customerResetPassword(req, await getRequestStore());
       if (path === "/auth/me" && m === "GET") {
-        const u = requireCustomer(req);
         const s = await getRequestStore();
-        const stored = u.phone
-          ? await s.get(`customer:${u.phone}`, { type: "json" })
-          : await s.get(`customer_email:${shaHex(normalizeEmail(u.email))}`, { type: "json" });
+        const u = await requireCustomerSession(req, s);
+        const stored = u.email
+          ? await getCustomerByEmail(s, u.email)
+          : (u.phone ? await s.get(`customer:${u.phone}`, { type: "json" }) : null);
         return J({ user: { ...u, savedAddress: stored?.savedAddress || null } });
       }
       if (path === "/auth/me" && m === "DELETE") return await customerDeleteAccount(req, await getRequestStore());
@@ -1544,7 +1829,7 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
       }
       if (path === "/order/utr" && m === "POST") return await submitOrderUtr(req, await getRequestStore());
       if (path === "/verify" && m === "POST") return await verifyPayment(req, await getRequestStore(), emailOpts);
-      if (path === "/track" && m === "GET") return await track(req, url, await getRequestStore());
+      if ((path === "/track" || path === "/orders/track") && m === "GET") return await track(req, url, await getRequestStore());
       if (path === "/newsletter" && m === "POST") return await subscribeNewsletter(req, await getRequestStore());
       if (path === "/contact" && m === "POST") return await submitContact(req, await getRequestStore());
       if (path === "/razorpay-webhook" && m === "POST") {
@@ -1574,7 +1859,11 @@ export function createApiHandler(storeFactory = store, runtime = {}) {
         const s = await getRequestStore();
         if (path === "/admin/orders" && m === "GET") return await adminOrders(s);
         if (path === "/admin/stats" && m === "GET") return await adminStats(s);
-        if (path === "/admin/order" && m === "POST") return await adminOrderUpdate(req, s);
+        if (path === "/admin/order" && m === "POST") return await adminOrderUpdate(req, s, emailOpts);
+        if (path.startsWith("/admin/orders/") && m === "PATCH") {
+          const id = decodeURIComponent(path.slice("/admin/orders/".length));
+          return await adminOrderUpdate(req, s, emailOpts, id);
+        }
         if (path === "/admin/order" && m === "DELETE") return await adminOrderDelete(url, s);
         if (path === "/admin/product-image" && m === "POST") return await adminProductImageUpload(req, s);
         if (path === "/admin/product-image" && m === "DELETE") return await adminProductImageDelete(url, s);
