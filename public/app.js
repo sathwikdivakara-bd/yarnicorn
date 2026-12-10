@@ -22,7 +22,7 @@ async function api(path, opts = {}) {
     clearCustomerSession();
     renderAccountBtn();
   }
-  if (!r.ok) { const e = new Error(d.error || "Something went wrong"); e.status = r.status; throw e; }
+  if (!r.ok) { const e = new Error(d.error || "Something went wrong"); e.status = r.status; e.code = d.code || ""; throw e; }
   return d;
 }
 function saveCustomerSession(token, user) {
@@ -67,7 +67,10 @@ const S = {
   user: savedAuth?.user || (savedCustomerEmail ? { name: savedCustomerEmail.split("@")[0], email: savedCustomerEmail, phone: "" } : null),
   authMode: "login",
   authErr: "",
-  loginOtp: { step: "email", email: "", challengeToken: "", resendAt: 0, busy: false },
+  authErrCode: "",
+  loginEmailDraft: "",
+  regFlow: { step: "form", name: "", email: "", phone: "", password: "", challengeToken: "", resendAt: 0, busy: false },
+  resetFlow: { step: "email", email: "", challengeToken: "", resendAt: 0, busy: false },
   orderOtp: { challengeToken: "", maskedEmail: "", total: 0, resendAt: 0, busy: false, error: "" },
   pendingAction: null,
   myOrders: [],
@@ -191,8 +194,12 @@ async function load() {
     renderCount();
     if (isOpen()) renderDrawer();
     if (!S.deepLinkHandled) {
-      const product = pById(new URLSearchParams(location.search).get("p"));
+      const qs = new URLSearchParams(location.search);
+      const product = pById(qs.get("p"));
       if (product) openQuickView(product);
+      const trackOrder = qs.get("track");
+      const trackToken = qs.get("t");
+      if (trackOrder && trackToken) openTrackDialog(trackOrder, trackToken);
       S.deepLinkHandled = true;
     }
   } catch {
@@ -1387,6 +1394,69 @@ async function startRazorpay() {
 
 /* ---------- Tracking ---------- */
 const TRACK_STEPS = ["Order Placed", "Shipped", "Out for Delivery"];
+function normalizeTrackStage(status) {
+  if (TRACK_STEPS.includes(status)) return status;
+  if (status === "Cancelled") return "Cancelled";
+  return "Order Placed";
+}
+function formatShortTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+}
+function renderTrackingDetails(o) {
+  const stage = normalizeTrackStage(o.orderStatus || o.status);
+  const idx = TRACK_STEPS.indexOf(stage);
+  const history = Array.isArray(o.statusHistory) ? o.statusHistory : [];
+  const timeFor = (st) => {
+    const entry = [...history].reverse().find((h) => normalizeTrackStage(h.status) === st);
+    return entry?.updatedAt ? formatShortTime(entry.updatedAt) : (st === "Order Placed" && o.createdAt ? formatShortTime(o.createdAt) : "");
+  };
+  const stepperHtml = stage === "Cancelled"
+    ? `<div class="track-steps"><span class="track-step" style="background:var(--danger-bg);color:var(--danger)">Cancelled</span></div>`
+    : `<div class="live-stepper">${TRACK_STEPS.map((st, i) => {
+        const cls = i < idx ? "done" : i === idx ? "current" : "";
+        const ts = timeFor(st);
+        return `<div class="live-step ${cls}"><span class="step-dot">${i < idx ? "✓" : i + 1}</span><strong>${esc(st)}</strong>${ts ? `<small>${esc(ts)}</small>` : ""}</div>`;
+      }).join("")}</div>`;
+  const sh = o.shipment || null;
+  const hasShipment = !!(sh && (sh.courierName || sh.trackingNumber || sh.trackingUrl));
+  const shipmentHtml = hasShipment
+    ? `<div class="shipment-card">
+        <div><strong>Courier:</strong> ${esc(sh.courierName || "Courier")}</div>
+        ${sh.trackingNumber ? `<div><strong>Tracking ID / AWB:</strong> <code>${esc(sh.trackingNumber)}</code></div>` : ""}
+        ${sh.trackingUrl ? `<a class="btn primary small" style="margin-top:.55rem" href="${esc(sh.trackingUrl)}" target="_blank" rel="noopener noreferrer">Track via ${esc(sh.courierName || "Courier")} →</a>` : ""}
+      </div>`
+    : (o.trackingId ? `<div class="shipment-card"><strong>Tracking ID:</strong> <code>${esc(o.trackingId)}</code></div>` : "");
+  const codeHtml = o.deliveryCode
+    ? `<div class="delivery-code-card${stage === "Out for Delivery" ? " highlight" : ""}"><small class="muted">${stage === "Out for Delivery" ? "Share this code with your delivery partner" : "6-Digit Delivery Verification Code"}</small><strong>${esc(o.deliveryCode)}</strong></div>`
+    : "";
+  return `<div class="box">
+    <div class="row" style="justify-content:space-between;align-items:center"><strong>Order #${esc(o.orderNo)}</strong><span class="pill ${esc(o.paymentStatus)}">${esc(o.paymentStatus)}</span></div>
+    ${stepperHtml}
+    ${shipmentHtml}
+    ${codeHtml}
+    <div style="margin-top:.6rem">${(o.items || []).map((i) => `${esc(i.name)}${i.options ? ` (${esc(optionsText(i.options))})` : ""} × ${i.qty}`).join(", ")}</div>
+    <div style="margin-top:.35rem">Total: <strong>${inr(o.total)}</strong></div>
+  </div>`;
+}
+async function openTrackDialog(orderId, token) {
+  const dlg = $("#trackDialog");
+  const body = $("#trackDialogBody");
+  if (!dlg || !body) return;
+  body.innerHTML = `<h2 id="trackDialogTitle">Live Order Tracking</h2><p class="muted">Loading order #${esc(orderId)}…</p>`;
+  if (!dlg.open) dlg.showModal();
+  try {
+    const q = new URLSearchParams({ orderId, t: token });
+    const { order } = await api("/orders/track?" + q);
+    body.innerHTML = `<h2 id="trackDialogTitle">Live Order Tracking</h2>${renderTrackingDetails(order)}`;
+  } catch (err) {
+    body.innerHTML = `<h2 id="trackDialogTitle">Live Order Tracking</h2><p class="msg">${esc(err.message)}</p>`;
+  }
+}
+$("#trackDialogClose")?.addEventListener("click", () => $("#trackDialog")?.close());
+$("#trackDialog")?.addEventListener("click", (e) => { if (e.target === $("#trackDialog")) $("#trackDialog").close(); });
 $("#trackForm").addEventListener("submit", async (e) => {
   e.preventDefault(); const f = e.target, out = $("#trackOut"), id = f.phone.value.trim();
   out.textContent = "Looking it up…";
@@ -1394,10 +1464,7 @@ $("#trackForm").addEventListener("submit", async (e) => {
     const q = new URLSearchParams({ order: f.order.value.trim() });
     if (id.includes("@")) q.set("email", id); else q.set("phone", id);
     const { order: o } = await api("/track?" + q);
-    const norm = (o.orderStatus === "Placed" || o.orderStatus === "Confirmed") ? "Order Placed" : o.orderStatus;
-    const idx = TRACK_STEPS.indexOf(norm);
-    const stepsHtml = norm === "Cancelled" ? `<div class="track-steps"><span class="track-step" style="background:var(--danger-bg);color:var(--danger)">Cancelled</span></div>` : `<div class="track-steps">${TRACK_STEPS.map((st, i) => `<span class="track-step ${i < idx ? "done" : i === idx ? "current" : ""}">${esc(st)}</span>`).join("")}</div>`;
-    out.innerHTML = `<div class="box"><strong>${esc(o.orderNo)}</strong> · <span class="pill ${esc(o.paymentStatus)}">${esc(o.paymentStatus)}</span>${stepsHtml}${o.deliveryCode ? `<div>6-Digit Delivery Code: <strong style="color:var(--accent);letter-spacing:2px">${esc(o.deliveryCode)}</strong></div>` : ""}${o.trackingId ? `<div>India Post Tracking: <strong>${esc(o.trackingId)}</strong></div>` : ""}<div>${o.items.map((i) => `${esc(i.name)}${i.options ? ` (${esc(optionsText(i.options))})` : ""} × ${i.qty}`).join(", ")}</div><div>Total: <strong>${inr(o.total)}</strong></div></div>`;
+    out.innerHTML = renderTrackingDetails(o);
   } catch (err) { out.textContent = err.message; }
 });
 
@@ -1425,7 +1492,7 @@ function pwToggleBtnHtml() {
 }
 function checkPasswordRules(pw) {
   const p = String(pw || "");
-  return { len: p.length >= 6, letter: /[A-Za-z]/.test(p), num: /\d/.test(p) };
+  return { len: p.length >= 8, letter: /[A-Za-z]/.test(p), num: /\d/.test(p) };
 }
 function updatePasswordChecklist(pw) {
   const r = checkPasswordRules(pw);
@@ -1449,82 +1516,109 @@ function renderAuthDialog() {
     return;
   }
   const mode = S.authMode;
+  const notRegBtn = S.authErrCode === "USER_NOT_REGISTERED"
+    ? `<button type="button" class="btn ghost small" id="switchToRegisterBtn" style="margin-top:.45rem;width:100%">Create an account with this email →</button>`
+    : "";
+
   if (mode === "reset") {
-    body.innerHTML = `<h2 id="authTitle">Reset your password</h2>
-      <p class="hint">Verify your registered phone &amp; email to set a new password.</p>
-      <form id="authForm">
-        <div class="field"><label for="a_rphone">Registered Phone (10 digits)</label><input id="a_rphone" name="phone" inputmode="numeric" required maxlength="14"></div>
-        <div class="field"><label for="a_remail">Registered Email</label><input id="a_remail" name="email" type="email" required maxlength="120"></div>
-        <div class="field"><label for="a_pass">New Password</label>
-          <div class="pw-wrap"><input id="a_pass" name="password" type="password" autocomplete="new-password" required minlength="6" maxlength="100">${pwToggleBtnHtml()}</div>
-          <ul class="pw-rules" aria-live="polite">
-            <li id="pwRuleLen"><span>○</span> At least 6 characters</li>
-            <li id="pwRuleLetter"><span>○</span> At least 1 letter (A–Z)</li>
-            <li id="pwRuleNum"><span>○</span> At least 1 number (0–9)</li>
-          </ul>
-        </div>
+    const isOtpStep = S.resetFlow.step === "otp";
+    const left = Math.max(0, Math.ceil((S.resetFlow.resendAt - Date.now()) / 1000));
+    body.innerHTML = `<h2 id="authTitle">Forgot Password</h2>
+      <p class="hint">${isOtpStep ? `Enter the 6-digit reset code sent to <strong>${esc(maskEmail(S.resetFlow.email))}</strong> and choose a new password.` : "Enter your registered email to receive a 6-digit password reset code."}</p>
+      ${!isOtpStep ? `<form id="forgotRequestForm">
+        <div class="field"><label for="a_remail">Registered Email</label><input id="a_remail" name="email" type="email" autocomplete="email" required maxlength="120" value="${esc(S.resetFlow.email || S.loginEmailDraft)}" placeholder="you@example.com"></div>
         <div class="msg" id="authErr" ${S.authErr ? "" : "hidden"}>${esc(S.authErr)}</div>
-        <div class="stack">
-          <button type="submit" class="btn primary" style="width:100%" id="authSubmitBtn">Reset password &amp; login</button>
-          <button type="button" class="btn ghost small" data-auth-mode="login">← Back to Email OTP Login</button>
+        ${notRegBtn}
+        <div class="stack" style="margin-top:.6rem">
+          <button type="submit" class="btn primary" style="width:100%" id="authSubmitBtn" ${S.resetFlow.busy ? "disabled" : ""}>${S.resetFlow.busy ? "Sending code…" : "Send Reset Code"}</button>
+          <button type="button" class="btn ghost small" data-auth-mode="login">← Back to Login</button>
         </div>
-      </form>`;
-    return;
-  }
-  if (mode === "register") {
-    body.innerHTML = `<h2 id="authTitle">Create your account</h2>
-      <p class="hint">Login is required for Wishlist, Orders &amp; Custom Orders.</p>
-      <div class="auth-tabs">
-        <button type="button" class="btn small ghost" data-auth-mode="login">Email OTP Login</button>
-        <button type="button" class="btn small primary" data-auth-mode="register">Sign Up</button>
-      </div>
-      <form id="authForm">
-        <div class="field"><label for="a_name">Full name</label><input id="a_name" name="name" required maxlength="80"></div>
-        <div class="field"><label for="a_phone">Phone (10 digits)</label><input id="a_phone" name="phone" inputmode="numeric" required maxlength="14"></div>
-        <div class="field"><label for="a_email">Email</label><input id="a_email" name="email" type="email" required maxlength="120"></div>
+      </form>` : `<form id="forgotResetForm">
         <div class="field">
-          <label for="a_pass">Password</label>
-          <div class="pw-wrap"><input id="a_pass" name="password" type="password" autocomplete="new-password" required minlength="6" maxlength="100">${pwToggleBtnHtml()}</div>
+          <label for="a_reset_otp">6-Digit Reset Code</label>
+          <input id="a_reset_otp" name="otp" class="otp-code-input" inputmode="numeric" autocomplete="one-time-code" pattern="\\d{6}" maxlength="6" placeholder="••••••" required>
+        </div>
+        <div class="otp-actions-row">
+          <button type="button" class="auth-link-btn" id="changeResetEmailBtn">Change email</button>
+          <button type="button" class="auth-link-btn" id="resendResetOtpBtn" ${left > 0 || S.resetFlow.busy ? "disabled" : ""}>${left > 0 ? `Resend in ${left}s` : "Resend Code"}</button>
+        </div>
+        <div class="field">
+          <label for="a_pass">New Password</label>
+          <div class="pw-wrap"><input id="a_pass" name="newPassword" type="password" autocomplete="new-password" required minlength="8" maxlength="100">${pwToggleBtnHtml()}</div>
           <ul class="pw-rules" aria-live="polite">
-            <li id="pwRuleLen"><span>○</span> At least 6 characters</li>
+            <li id="pwRuleLen"><span>○</span> At least 8 characters</li>
             <li id="pwRuleLetter"><span>○</span> At least 1 letter (A–Z)</li>
             <li id="pwRuleNum"><span>○</span> At least 1 number (0–9)</li>
           </ul>
         </div>
         <div class="msg" id="authErr" ${S.authErr ? "" : "hidden"}>${esc(S.authErr)}</div>
-        <button type="submit" class="btn primary" style="width:100%" id="authSubmitBtn">Create account &amp; continue</button>
-      </form>`;
+        <button type="submit" class="btn primary" style="width:100%" id="authSubmitBtn" ${S.resetFlow.busy ? "disabled" : ""}>${S.resetFlow.busy ? "Updating password…" : "Reset Password & Login"}</button>
+      </form>`}`;
     return;
   }
 
-  const isOtpStep = S.loginOtp.step === "otp";
-  const left = Math.max(0, Math.ceil((S.loginOtp.resendAt - Date.now()) / 1000));
+  if (mode === "register") {
+    const isOtpStep = S.regFlow.step === "otp";
+    const left = Math.max(0, Math.ceil((S.regFlow.resendAt - Date.now()) / 1000));
+    body.innerHTML = `<h2 id="authTitle">Create Your Account</h2>
+      <p class="hint">${isOtpStep ? `Enter the 6-digit code sent to <strong>${esc(maskEmail(S.regFlow.email))}</strong> to finish registration.` : "Verify your email once to create your YARNICORN account."}</p>
+      <div class="auth-tabs">
+        <button type="button" class="btn small ghost" data-auth-mode="login">Login</button>
+        <button type="button" class="btn small primary" data-auth-mode="register">Register</button>
+      </div>
+      ${!isOtpStep ? `<form id="regRequestForm">
+        <div class="field"><label for="a_name">Full name</label><input id="a_name" name="name" required maxlength="80" value="${esc(S.regFlow.name)}"></div>
+        <div class="field"><label for="a_email">Email</label><input id="a_email" name="email" type="email" autocomplete="email" required maxlength="120" value="${esc(S.regFlow.email || S.loginEmailDraft)}" placeholder="you@example.com"></div>
+        <div class="field"><label for="a_phone">Phone (10 digits)</label><input id="a_phone" name="phone" inputmode="numeric" required maxlength="14" value="${esc(S.regFlow.phone)}"></div>
+        <div class="field">
+          <label for="a_pass">Password</label>
+          <div class="pw-wrap"><input id="a_pass" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="100" value="${esc(S.regFlow.password)}">${pwToggleBtnHtml()}</div>
+          <ul class="pw-rules" aria-live="polite">
+            <li id="pwRuleLen"><span>○</span> At least 8 characters</li>
+            <li id="pwRuleLetter"><span>○</span> At least 1 letter (A–Z)</li>
+            <li id="pwRuleNum"><span>○</span> At least 1 number (0–9)</li>
+          </ul>
+        </div>
+        <div class="msg" id="authErr" ${S.authErr ? "" : "hidden"}>${esc(S.authErr)}</div>
+        <button type="submit" class="btn primary" style="width:100%" id="authSubmitBtn" ${S.regFlow.busy ? "disabled" : ""}>${S.regFlow.busy ? "Sending code…" : "Send Verification Code"}</button>
+      </form>` : `<form id="regVerifyForm">
+        <div class="field">
+          <label for="a_reg_otp">6-Digit Verification Code</label>
+          <input id="a_reg_otp" name="otp" class="otp-code-input" inputmode="numeric" autocomplete="one-time-code" pattern="\\d{6}" maxlength="6" placeholder="••••••" required>
+        </div>
+        <div class="otp-actions-row">
+          <button type="button" class="auth-link-btn" id="editRegDetailsBtn">Edit details</button>
+          <button type="button" class="auth-link-btn" id="resendRegOtpBtn" ${left > 0 || S.regFlow.busy ? "disabled" : ""}>${left > 0 ? `Resend in ${left}s` : "Resend Code"}</button>
+        </div>
+        <div class="msg" id="authErr" ${S.authErr ? "" : "hidden"}>${esc(S.authErr)}</div>
+        <button type="submit" class="btn primary" style="width:100%" id="authSubmitBtn" ${S.regFlow.busy ? "disabled" : ""}>${S.regFlow.busy ? "Creating account…" : "Verify & Create Account"}</button>
+      </form>`}`;
+    if (!isOtpStep && S.regFlow.password) updatePasswordChecklist(S.regFlow.password);
+    return;
+  }
+
   body.innerHTML = `<h2 id="authTitle">Login to YARNICORN</h2>
-    <p class="hint">Verify your email with a 6-digit one-time code to continue.</p>
+    <p class="hint">Sign in with your registered email and password.</p>
     <div class="auth-tabs">
-      <button type="button" class="btn small primary" data-auth-mode="login">Email OTP Login</button>
-      <button type="button" class="btn small ghost" data-auth-mode="register">Sign Up</button>
+      <button type="button" class="btn small primary" data-auth-mode="login">Login</button>
+      <button type="button" class="btn small ghost" data-auth-mode="register">Register</button>
     </div>
-    ${!isOtpStep ? `<form id="authOtpRequestForm">
+    <form id="loginForm">
       <div class="field">
-        <label for="a_otp_email">Email address</label>
-        <input id="a_otp_email" name="email" type="email" autocomplete="email" required maxlength="120" value="${esc(S.loginOtp.email)}" placeholder="you@example.com">
+        <label for="a_login_email">Email address</label>
+        <input id="a_login_email" name="email" type="email" autocomplete="email" required maxlength="120" value="${esc(S.loginEmailDraft)}" placeholder="you@example.com">
+      </div>
+      <div class="field">
+        <div class="auth-row-between">
+          <label for="a_login_pass" style="margin:0">Password</label>
+          <button type="button" class="auth-link-btn" data-auth-mode="reset">Forgot Password?</button>
+        </div>
+        <div class="pw-wrap"><input id="a_login_pass" name="password" type="password" autocomplete="current-password" required minlength="6" maxlength="100">${pwToggleBtnHtml()}</div>
       </div>
       <div class="msg" id="authErr" ${S.authErr ? "" : "hidden"}>${esc(S.authErr)}</div>
-      <button type="submit" class="btn primary" style="width:100%" id="authSubmitBtn" ${S.loginOtp.busy ? "disabled" : ""}>${S.loginOtp.busy ? "Sending OTP…" : "Send OTP"}</button>
-    </form>` : `<form id="authOtpVerifyForm">
-      <p class="muted" style="margin-bottom:.7rem">Code sent to <strong>${esc(maskEmail(S.loginOtp.email))}</strong> · <button type="button" class="auth-link-btn" id="changeLoginEmailBtn">Change email</button></p>
-      <div class="field">
-        <label for="a_otp_code">6-Digit Verification Code</label>
-        <input id="a_otp_code" name="otp" class="otp-code-input" inputmode="numeric" autocomplete="one-time-code" pattern="\\d{6}" maxlength="6" placeholder="••••••" required>
-      </div>
-      <div class="otp-actions-row">
-        <span class="muted">Expires in 5 minutes</span>
-        <button type="button" class="auth-link-btn" id="resendLoginOtpBtn" ${left > 0 || S.loginOtp.busy ? "disabled" : ""}>${left > 0 ? `Resend OTP in ${left}s` : "Resend OTP"}</button>
-      </div>
-      <div class="msg" id="authErr" ${S.authErr ? "" : "hidden"}>${esc(S.authErr)}</div>
-      <button type="submit" class="btn primary" style="width:100%" id="authSubmitBtn" ${S.loginOtp.busy ? "disabled" : ""}>${S.loginOtp.busy ? "Verifying…" : "Verify & Login"}</button>
-    </form>`}`;
+      ${notRegBtn}
+      <button type="submit" class="btn primary" style="width:100%;margin-top:.5rem" id="authSubmitBtn">Login</button>
+    </form>`;
 }
 $("#accountBtn")?.addEventListener("click", openAuthDialog);
 $("#authClose")?.addEventListener("click", () => { clearInterval(otpCountdownTimer); $("#authDialog").close(); });
@@ -1533,23 +1627,59 @@ $("#authBody")?.addEventListener("input", (e) => {
   if (e.target.id === "a_pass" && (S.authMode === "register" || S.authMode === "reset")) {
     updatePasswordChecklist(e.target.value);
   }
+  if (e.target.id === "a_login_email") {
+    S.loginEmailDraft = e.target.value.trim();
+  }
 });
-async function sendLoginOtp(email) {
-  S.loginOtp.busy = true; S.authErr = ""; renderAuthDialog();
+async function sendRegisterOtp() {
+  S.regFlow.busy = true; S.authErr = ""; S.authErrCode = ""; renderAuthDialog();
   try {
-    const res = await api("/auth/request-otp", { method: "POST", body: JSON.stringify({ email }) });
-    S.loginOtp = { step: "otp", email, challengeToken: res.challengeToken, resendAt: Date.now() + 60 * 1000, busy: false };
+    const res = await api("/auth/register/request-otp", {
+      method: "POST",
+      body: JSON.stringify({
+        name: S.regFlow.name,
+        email: S.regFlow.email,
+        phone: S.regFlow.phone,
+        password: S.regFlow.password,
+      }),
+    });
+    S.regFlow.step = "otp";
+    S.regFlow.challengeToken = res.challengeToken;
+    S.regFlow.resendAt = Date.now() + 60 * 1000;
+    S.regFlow.busy = false;
     renderAuthDialog();
-    $("#a_otp_code")?.focus();
+    $("#a_reg_otp")?.focus();
     startOtpTimer((left) => {
-      const btn = $("#resendLoginOtpBtn");
+      const btn = $("#resendRegOtpBtn");
       if (!btn) return;
-      btn.disabled = left > 0 || S.loginOtp.busy;
-      btn.textContent = left > 0 ? `Resend OTP in ${left}s` : "Resend OTP";
-    }, S.loginOtp.resendAt);
-    toast("OTP sent to your email");
+      btn.disabled = left > 0 || S.regFlow.busy;
+      btn.textContent = left > 0 ? `Resend in ${left}s` : "Resend Code";
+    }, S.regFlow.resendAt);
+    toast("Verification code sent to your email");
   } catch (err) {
-    S.loginOtp.busy = false; S.authErr = err.message; renderAuthDialog();
+    S.regFlow.busy = false; S.authErr = err.message; S.authErrCode = err.code || ""; renderAuthDialog();
+  }
+}
+async function sendForgotPasswordOtp(email) {
+  S.resetFlow.email = email;
+  S.resetFlow.busy = true; S.authErr = ""; S.authErrCode = ""; renderAuthDialog();
+  try {
+    const res = await api("/auth/forgot-password/request-otp", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    });
+    S.resetFlow = { step: "otp", email, challengeToken: res.challengeToken, resendAt: Date.now() + 60 * 1000, busy: false };
+    renderAuthDialog();
+    $("#a_reset_otp")?.focus();
+    startOtpTimer((left) => {
+      const btn = $("#resendResetOtpBtn");
+      if (!btn) return;
+      btn.disabled = left > 0 || S.resetFlow.busy;
+      btn.textContent = left > 0 ? `Resend in ${left}s` : "Resend Code";
+    }, S.resetFlow.resendAt);
+    toast("Password reset code sent to your email");
+  } catch (err) {
+    S.resetFlow.busy = false; S.authErr = err.message; S.authErrCode = err.code || ""; renderAuthDialog();
   }
 }
 $("#authBody")?.addEventListener("click", async (e) => {
@@ -1569,22 +1699,45 @@ $("#authBody")?.addEventListener("click", async (e) => {
     input.focus();
     return;
   }
-  if (e.target.id === "changeLoginEmailBtn") {
+  if (e.target.id === "switchToRegisterBtn") {
     clearInterval(otpCountdownTimer);
-    S.loginOtp.step = "email"; S.loginOtp.challengeToken = ""; S.authErr = "";
+    S.regFlow.email = S.loginEmailDraft || S.resetFlow.email || S.regFlow.email;
+    S.regFlow.step = "form";
+    S.authMode = "register"; S.authErr = ""; S.authErrCode = "";
     renderAuthDialog();
-    $("#a_otp_email")?.focus();
     return;
   }
-  if (e.target.id === "resendLoginOtpBtn") {
-    await sendLoginOtp(S.loginOtp.email);
+  if (e.target.id === "editRegDetailsBtn") {
+    clearInterval(otpCountdownTimer);
+    S.regFlow.step = "form"; S.regFlow.challengeToken = ""; S.authErr = "";
+    renderAuthDialog();
+    return;
+  }
+  if (e.target.id === "resendRegOtpBtn") {
+    await sendRegisterOtp();
+    return;
+  }
+  if (e.target.id === "changeResetEmailBtn") {
+    clearInterval(otpCountdownTimer);
+    S.resetFlow.step = "email"; S.resetFlow.challengeToken = ""; S.authErr = "";
+    renderAuthDialog();
+    return;
+  }
+  if (e.target.id === "resendResetOtpBtn") {
+    await sendForgotPasswordOtp(S.resetFlow.email);
     return;
   }
   const modeBtn = e.target.closest("[data-auth-mode]");
   if (modeBtn) {
     clearInterval(otpCountdownTimer);
-    S.authMode = modeBtn.dataset.authMode; S.authErr = "";
-    if (S.authMode === "login") S.loginOtp.step = "email";
+    S.authMode = modeBtn.dataset.authMode; S.authErr = ""; S.authErrCode = "";
+    if (S.authMode === "reset") {
+      S.resetFlow.step = "email";
+      if (S.loginEmailDraft && !S.resetFlow.email) S.resetFlow.email = S.loginEmailDraft;
+    }
+    if (S.authMode === "register" && S.loginEmailDraft && !S.regFlow.email) {
+      S.regFlow.email = S.loginEmailDraft;
+    }
     renderAuthDialog();
     return;
   }
@@ -1609,72 +1762,131 @@ $("#authBody")?.addEventListener("click", async (e) => {
   }
 });
 $("#authBody")?.addEventListener("submit", async (e) => {
-  if (e.target.id === "authOtpRequestForm") {
+  if (e.target.id === "loginForm") {
     e.preventDefault();
-    const email = String(new FormData(e.target).get("email") || "").trim().toLowerCase();
-    await sendLoginOtp(email);
-    return;
-  }
-  if (e.target.id === "authOtpVerifyForm") {
-    e.preventDefault();
-    const otp = String(new FormData(e.target).get("otp") || "").trim();
-    if (!/^\d{6}$/.test(otp)) {
-      S.authErr = "Enter the 6-digit OTP sent to your email.";
-      renderAuthDialog();
-      $("#a_otp_code")?.focus();
-      return;
-    }
-    S.loginOtp.busy = true; S.authErr = ""; renderAuthDialog();
+    const fd = new FormData(e.target);
+    const email = String(fd.get("email") || "").trim().toLowerCase();
+    const password = String(fd.get("password") || "");
+    S.loginEmailDraft = email;
+    const btn = $("#authSubmitBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "Logging in…"; }
+    S.authErr = ""; S.authErrCode = "";
     try {
-      const res = await api("/auth/verify-otp", {
-        method: "POST",
-        body: JSON.stringify({ email: S.loginOtp.email, otp, challengeToken: S.loginOtp.challengeToken }),
-      });
-      clearInterval(otpCountdownTimer);
-      saveCustomerSession(res.customerToken || res.token, res.user);
-      S.loginOtp = { step: "email", email: "", challengeToken: "", resendAt: 0, busy: false };
+      const res = await api("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
+      saveCustomerSession(res.customerToken || res.token, res.user || res.customer);
       renderAccountBtn();
       $("#authDialog").close();
-      toast(`Welcome, ${(res.user?.name || "friend").split(" ")[0]}! 🧶`);
+      toast(`Welcome back, ${(res.user?.name || res.customer?.name || "friend").split(" ")[0]}! 🧶`);
       const next = S.pendingAction; S.pendingAction = null;
       if (typeof next === "function") next();
     } catch (err) {
-      S.loginOtp.busy = false;
-      S.authErr = err.message;
+      S.authErr = err.message; S.authErrCode = err.code || "";
       renderAuthDialog();
-      $("#a_otp_code")?.focus();
     }
     return;
   }
-  if (e.target.id !== "authForm") return;
-  e.preventDefault();
-  const fd = new FormData(e.target);
-  const payload = Object.fromEntries(fd.entries());
-  if ((S.authMode === "register" || S.authMode === "reset") && !updatePasswordChecklist(payload.password)) {
-    S.authErr = "Password must be at least 6 characters and include at least 1 letter and 1 number.";
-    const errEl = $("#authErr");
-    if (errEl) { errEl.textContent = S.authErr; errEl.hidden = false; }
+  if (e.target.id === "regRequestForm") {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    S.regFlow.name = String(fd.get("name") || "").trim();
+    S.regFlow.email = String(fd.get("email") || "").trim().toLowerCase();
+    S.regFlow.phone = String(fd.get("phone") || "").trim();
+    S.regFlow.password = String(fd.get("password") || "");
+    if (!updatePasswordChecklist(S.regFlow.password)) {
+      S.authErr = "Password must be at least 8 characters and include at least 1 letter and 1 number.";
+      const errEl = $("#authErr");
+      if (errEl) { errEl.textContent = S.authErr; errEl.hidden = false; }
+      return;
+    }
+    await sendRegisterOtp();
     return;
   }
-  const btn = $("#authSubmitBtn");
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = S.authMode === "register" ? "Creating account…" : "Updating password…";
+  if (e.target.id === "regVerifyForm") {
+    e.preventDefault();
+    const otp = String(new FormData(e.target).get("otp") || "").trim();
+    if (!/^\d{6}$/.test(otp)) {
+      S.authErr = "Enter the 6-digit code sent to your email.";
+      renderAuthDialog();
+      $("#a_reg_otp")?.focus();
+      return;
+    }
+    S.regFlow.busy = true; S.authErr = ""; renderAuthDialog();
+    try {
+      const res = await api("/auth/register/verify", {
+        method: "POST",
+        body: JSON.stringify({
+          name: S.regFlow.name,
+          email: S.regFlow.email,
+          phone: S.regFlow.phone,
+          password: S.regFlow.password,
+          otp,
+          challengeToken: S.regFlow.challengeToken,
+        }),
+      });
+      clearInterval(otpCountdownTimer);
+      saveCustomerSession(res.customerToken || res.token, res.user || res.customer);
+      S.regFlow = { step: "form", name: "", email: "", phone: "", password: "", challengeToken: "", resendAt: 0, busy: false };
+      S.authMode = "login";
+      renderAccountBtn();
+      $("#authDialog").close();
+      toast(`Welcome to YARNICORN, ${(res.user?.name || res.customer?.name || "friend").split(" ")[0]}! 🧶`);
+      const next = S.pendingAction; S.pendingAction = null;
+      if (typeof next === "function") next();
+    } catch (err) {
+      S.regFlow.busy = false; S.authErr = err.message; S.authErrCode = err.code || "";
+      renderAuthDialog();
+      $("#a_reg_otp")?.focus();
+    }
+    return;
   }
-  S.authErr = "";
-  try {
-    const endpoint = S.authMode === "register" ? "/auth/register" : "/auth/reset-password";
-    const res = await api(endpoint, { method: "POST", body: JSON.stringify(payload) });
-    saveCustomerSession(res.token, res.user);
-    renderAccountBtn();
-    $("#authDialog").close();
-    toast(S.authMode === "reset" ? `Password updated! Welcome back, ${res.user.name.split(" ")[0]}! 🧶` : `Welcome, ${res.user.name.split(" ")[0]}! 🧶`);
-    S.authMode = "login";
-    const next = S.pendingAction; S.pendingAction = null;
-    if (typeof next === "function") next();
-  } catch (err) {
-    S.authErr = err.message;
-    renderAuthDialog();
+  if (e.target.id === "forgotRequestForm") {
+    e.preventDefault();
+    const email = String(new FormData(e.target).get("email") || "").trim().toLowerCase();
+    await sendForgotPasswordOtp(email);
+    return;
+  }
+  if (e.target.id === "forgotResetForm") {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const otp = String(fd.get("otp") || "").trim();
+    const newPassword = String(fd.get("newPassword") || "");
+    if (!/^\d{6}$/.test(otp)) {
+      S.authErr = "Enter the 6-digit reset code sent to your email.";
+      renderAuthDialog();
+      $("#a_reset_otp")?.focus();
+      return;
+    }
+    if (!updatePasswordChecklist(newPassword)) {
+      S.authErr = "Password must be at least 8 characters and include at least 1 letter and 1 number.";
+      const errEl = $("#authErr");
+      if (errEl) { errEl.textContent = S.authErr; errEl.hidden = false; }
+      return;
+    }
+    S.resetFlow.busy = true; S.authErr = ""; renderAuthDialog();
+    try {
+      const res = await api("/auth/forgot-password/reset", {
+        method: "POST",
+        body: JSON.stringify({
+          email: S.resetFlow.email,
+          otp,
+          challengeToken: S.resetFlow.challengeToken,
+          newPassword,
+        }),
+      });
+      clearInterval(otpCountdownTimer);
+      saveCustomerSession(res.customerToken || res.token, res.user || res.customer);
+      S.resetFlow = { step: "email", email: "", challengeToken: "", resendAt: 0, busy: false };
+      S.authMode = "login";
+      renderAccountBtn();
+      $("#authDialog").close();
+      toast(`Password updated! Welcome back, ${(res.user?.name || res.customer?.name || "friend").split(" ")[0]}! 🧶`);
+      const next = S.pendingAction; S.pendingAction = null;
+      if (typeof next === "function") next();
+    } catch (err) {
+      S.resetFlow.busy = false; S.authErr = err.message; S.authErrCode = err.code || "";
+      renderAuthDialog();
+      $("#a_reset_otp")?.focus();
+    }
   }
 });
 function openCustomOrderDialog(prefillItem = "") {

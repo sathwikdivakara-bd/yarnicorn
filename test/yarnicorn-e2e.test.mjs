@@ -234,7 +234,7 @@ test("COD & UPI on Delivery orders deduct inventory, prevent duplicates, and res
       body: JSON.stringify({ orderNo: upiOrder.orderNo, orderStatus: "Shipped" }),
     }));
     assert.equal(shipRes.status, 200);
-    assert.ok(mailer.sent.some((m) => m.subject.includes("Order Shipped")));
+    assert.ok(mailer.sent.some((m) => m.subject.includes("Shipped")));
 
     const outRes = await handler(new Request("https://shop.test/api/admin/order", {
       method: "POST",
@@ -427,6 +427,7 @@ test("Password rules, password reset, customer account delete, and admin order d
       body: JSON.stringify({ identifier: "9876543211", password: "NewPass99" }),
     }));
     assert.equal(loginNew.status, 200);
+    const { token: freshCustToken } = await loginNew.json();
 
     // Admin deletes the order
     const adminLoginRes = await handler(new Request("https://shop.test/api/admin/login", {
@@ -447,10 +448,16 @@ test("Password rules, password reset, customer account delete, and admin order d
     const { orders } = await ordersAfter.json();
     assert.equal(orders.some((o) => o.orderNo === order.orderNo), false);
 
-    // Customer deletes account
-    const delCust = await handler(new Request("https://shop.test/api/auth/me", {
+    // Pre-reset token is invalidated; fresh token deletes account
+    const staleDel = await handler(new Request("https://shop.test/api/auth/me", {
       method: "DELETE",
       headers: { "x-customer-token": custToken },
+    }));
+    assert.equal(staleDel.status, 401);
+
+    const delCust = await handler(new Request("https://shop.test/api/auth/me", {
+      method: "DELETE",
+      headers: { "x-customer-token": freshCustToken },
     }));
     assert.equal(delCust.status, 200);
   } finally { restore(); }

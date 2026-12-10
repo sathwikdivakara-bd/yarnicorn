@@ -480,6 +480,18 @@ select, input, textarea {
 .otp-verified-badge { display: inline-flex; align-items: center; gap: .35rem; background: var(--ok-bg); color: var(--ok); padding: .25rem .7rem; border-radius: 999px; font-weight: 800; font-size: .82rem; }
 .otp-code-input { text-align: center; font-size: 1.5rem; font-weight: 800; letter-spacing: .45em; padding: .7rem .8rem; }
 .otp-actions-row { display: flex; justify-content: space-between; align-items: center; gap: .6rem; flex-wrap: wrap; margin: .5rem 0 .8rem; font-size: .88rem; }
+.live-stepper { display: grid; grid-template-columns: repeat(4, 1fr); gap: .45rem; margin: 1rem 0; }
+.live-step { text-align: center; padding: .55rem .35rem; border-radius: 12px; border: 1.5px dashed var(--stitch); background: var(--card); font-size: .78rem; }
+.live-step .step-dot { width: 26px; height: 26px; border-radius: 50%; margin: 0 auto .35rem; display: grid; place-items: center; font-weight: 800; font-size: .78rem; background: var(--bg2); color: var(--muted); }
+.live-step.done .step-dot, .live-step.current .step-dot { background: var(--accent); color: var(--on-accent); }
+.live-step.current { border-style: solid; border-color: var(--accent); background: var(--bg2); }
+.live-step strong { display: block; color: var(--ink); line-height: 1.2; }
+.live-step small { display: block; color: var(--muted); font-size: .68rem; margin-top: .2rem; }
+.shipment-card { margin: .8rem 0; padding: .85rem; border: 1.5px dashed var(--stitch); border-radius: 14px; background: var(--bg2); font-size: .9rem; }
+.delivery-code-card { margin: .8rem 0; padding: .75rem; border: 2px dashed var(--accent); border-radius: 14px; background: var(--card); text-align: center; }
+.delivery-code-card.highlight { background: #fff0f4; }
+.delivery-code-card strong { display: block; font-size: 1.45rem; letter-spacing: .25em; color: var(--accent); margin-top: .2rem; }
+@media (max-width: 520px) { .live-stepper { grid-template-columns: repeat(2, 1fr); } }
 .pay-methods { display: grid; gap: .55rem; margin: .8rem 0; }
 .pay-option { display: grid; grid-template-columns: auto 1fr; gap: .6rem; align-items: start; padding: .75rem .85rem; border: 1.5px solid var(--stitch); border-radius: 14px; background: var(--card); cursor: pointer; }
 .pay-option input { width: auto; margin-top: .2rem; }
